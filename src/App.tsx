@@ -1,0 +1,2428 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Header } from './components/Header';
+import { MarketStrip } from './components/MarketStrip';
+import { OptionChainTable } from './components/OptionChainTable';
+import { StrategyBuilder } from './components/StrategyBuilder';
+import { PayoffChart } from './components/PayoffChart';
+import { FeedConfigModal } from './components/FeedConfigModal';
+import { FooterBar } from './components/FooterBar';
+import { BasketDrawer } from './components/BasketDrawer';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { FloatingChartWindow } from './components/FloatingChartWindow';
+import { OiAlertToast } from './components/OiAlertToast';
+import { OiAlertsDrawer } from './components/OiAlertsDrawer';
+import {
+  ChartSelectionTarget,
+  LiveCandlestickChart,
+} from './components/LiveCandlestickChart';
+import {
+  OrdersView,
+  PositionsView,
+  WatchlistView,
+} from './components/SecondaryViews';
+import {
+  DraftPortfoliosView,
+  EasyOptionsView,
+  ExpiryTradesView,
+  LearnOptionsView,
+  MindfulTradingView,
+  StrategyWizardView,
+  VerifiedPnlView,
+} from './components/TradeSubViews';
+import {
+  FiiDiiDataView,
+  HeatmapView,
+  IVChartView,
+  MarketAnalysisView,
+  MultiStraddleStrangleView,
+  MultiStrikeOIView,
+  OpenInterestView,
+  StockDataView,
+  StockMarketCalendarView,
+  TechnicalSignalsView,
+} from './components/AnalyseSubViews';
+import { CustomScannerView } from './components/CustomScannerView';
+import {
+  INITIAL_FUT_PRICE,
+  INITIAL_INDIA_VIX,
+  INITIAL_IVP,
+  INITIAL_NIFTY_PREV_CLOSE,
+  INITIAL_NIFTY_SPOT,
+  buildDefaultExpiries,
+  generateInitialOptionChain,
+  stepSimulatedChain,
+} from './data/mockNiftyChain';
+import {
+  AnalyseSubTool,
+  ChainViewMode,
+  DraftPortfolio,
+  ExpiryOption,
+  FeedConfig,
+  FeedMode,
+  HighlightedStrikeTarget,
+  LiveConnectionStatus,
+  NavTabKey,
+  OiAlertConfig,
+  OiDropAlert,
+  OptionChainRow,
+  OptionType,
+  OrderRecord,
+  StrategyLeg,
+  StrategyPresetKey,
+  TradeSide,
+  TradeSubTool,
+} from './types/options';
+import {
+  calculateMaxPain,
+  computeStrategyMetrics,
+  createPresetStrategy,
+  getATMStrike,
+} from './utils/strategyMath';
+import {
+  computeSafePCR,
+  normalizeExpiryToIso,
+  parseBackendExpiries,
+  parseIncomingFeedPayload,
+} from './utils/feedParser';
+import {
+  DEFAULT_OI_ALERT_CONFIG,
+  NseMarketStatus,
+  OI_ALERT_INDEX_LIST,
+  SeenOiAlertRecord,
+  deriveOiAlertsRestUrl,
+  deriveOiAlertsWsUrl,
+  detectChainOiDrops,
+  formatIstTimestamp,
+  getNseMarketStatus,
+  isNseMarketOpenIst,
+  matchesOiDropConfig,
+  parseBackendOiAlertPayload,
+  playOiDropChime,
+} from './utils/oiAlertEngine';
+import {
+  BUILTIN_FNO_INSTRUMENTS,
+  FnoInstrument,
+  getBuiltinInstrument,
+  mergeFnoInstruments,
+  parseBackendInstruments,
+  registerRuntimeInstruments,
+} from './data/fnoInstruments';
+import {
+  buildBackendHeaders,
+  clearStoredUpstoxToken,
+  consumeUpstoxTokenFromHash,
+  deriveOptionChainWsUrl,
+  getDefaultBackendRestUrl,
+  getStoredUpstoxToken,
+  normalizeRestBaseUrl,
+  requestUpstoxLoginUrl,
+  setStoredUpstoxToken,
+} from './utils/backendConfig';
+
+const INITIAL_NIFTY_EXPIRIES = buildDefaultExpiries('NIFTY');
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTabKey>('OPTION_CHAIN');
+  const [symbol, setSymbol] = useState<string>('NIFTY');
+  const [fnoInstruments, setFnoInstruments] = useState<FnoInstrument[]>(
+    BUILTIN_FNO_INSTRUMENTS
+  );
+  const [backendInstrumentsSynced, setBackendInstrumentsSynced] =
+    useState<boolean>(false);
+  const [expiries, setExpiries] = useState<ExpiryOption[]>(INITIAL_NIFTY_EXPIRIES);
+  const [selectedExpiryId, setSelectedExpiryId] = useState<string>(
+    INITIAL_NIFTY_EXPIRIES[0].id
+  );
+
+  // Footer View Controls
+  const [chainViewMode, setChainViewMode] = useState<ChainViewMode>('LTP');
+  const [showOIBars, setShowOIBars] = useState<boolean>(true);
+  const [showIVColumn, setShowIVColumn] = useState<boolean>(true);
+  const [perLot, setPerLot] = useState<boolean>(false);
+  const [strikeSearch, setStrikeSearch] = useState<string>('');
+
+  const selectedExpiry = useMemo(
+    () => expiries.find((e) => e.id === selectedExpiryId) || expiries[0],
+    [expiries, selectedExpiryId]
+  );
+
+  const [market, setMarket] = useState<{
+    spot: number;
+    prevClose: number;
+    futPrice: number;
+    indiaVix: number;
+    ivp: number;
+    pcrOverride?: number;
+    maxPainOverride?: number;
+    chain: OptionChainRow[];
+  }>(() => ({
+    spot: INITIAL_NIFTY_SPOT,
+    prevClose: INITIAL_NIFTY_PREV_CLOSE,
+    futPrice: INITIAL_FUT_PRICE,
+    indiaVix: INITIAL_INDIA_VIX,
+    ivp: INITIAL_IVP,
+    chain: generateInitialOptionChain(INITIAL_NIFTY_SPOT, INITIAL_NIFTY_EXPIRIES[0]),
+  }));
+
+  const { spot, prevClose, futPrice, indiaVix, ivp, pcrOverride, maxPainOverride, chain } =
+    market;
+
+  const [tradeSubTool, setTradeSubTool] = useState<TradeSubTool>('STRATEGY_BUILDER');
+  const [analyseSubTool, setAnalyseSubTool] = useState<AnalyseSubTool>('OPEN_INTEREST');
+  const [candleChartTarget, setCandleChartTarget] =
+    useState<ChartSelectionTarget | null>(null);
+  const [isFloatingChartOpen, setIsFloatingChartOpen] = useState<boolean>(false);
+  const [isFloatingChartMinimized, setIsFloatingChartMinimized] =
+    useState<boolean>(false);
+  const [isFloatingChartMaximized, setIsFloatingChartMaximized] =
+    useState<boolean>(false);
+  const [alwaysChartFullscreen, setAlwaysChartFullscreen] = useState<boolean>(
+    () => {
+      try {
+        return window.localStorage.getItem('option_chalisa_chart_fullscreen') === '1';
+      } catch {
+        return false;
+      }
+    }
+  );
+  const [legs, setLegs] = useState<StrategyLeg[]>([]);
+  const [isBasketOpen, setIsBasketOpen] = useState<boolean>(false);
+  const [showChainInTrade, setShowChainInTrade] = useState<boolean>(false);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [draftPortfolios, setDraftPortfolios] = useState<DraftPortfolio[]>(() => [
+    {
+      id: 'draft-initial-1',
+      name: 'NIFTY Weekly Range Iron Condor',
+      symbol: 'NIFTY',
+      createdAt: 'Today, 09:30',
+      legs: createPresetStrategy(
+        'IRON_CONDOR',
+        generateInitialOptionChain(INITIAL_NIFTY_SPOT, INITIAL_NIFTY_EXPIRIES[0]),
+        INITIAL_NIFTY_SPOT,
+        INITIAL_NIFTY_EXPIRIES[0].id,
+        'NIFTY'
+      ),
+    },
+  ]);
+
+  const [upstoxToken, setUpstoxToken] = useState<string>(() => {
+    if (typeof window !== 'undefined' && window.location.hash) {
+      const rawHash = window.location.hash.startsWith('#')
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const hashToken = (new URLSearchParams(rawHash).get('upstox_token') || '').trim();
+      if (hashToken) {
+        setStoredUpstoxToken(hashToken);
+        return hashToken;
+      }
+    }
+    return getStoredUpstoxToken();
+  });
+  const [isConnectingUpstox, setIsConnectingUpstox] = useState<boolean>(false);
+  const [upstoxAuthError, setUpstoxAuthError] = useState<string | null>(null);
+
+  const [feedMode, setFeedMode] = useState<FeedMode>('MOCK');
+  const [isSimRunning, setIsSimRunning] = useState<boolean>(true);
+  const [isFeedModalOpen, setIsFeedModalOpen] = useState<boolean>(false);
+
+  const [feedConfig, setFeedConfig] = useState<FeedConfig>(() => {
+    const defaultRestUrl = getDefaultBackendRestUrl();
+    return {
+      restUrl: defaultRestUrl,
+      wsUrl: deriveOptionChainWsUrl(defaultRestUrl),
+      apiToken: '',
+      clientId: '',
+    };
+  });
+  const [liveStatus, setLiveStatus] = useState<LiveConnectionStatus>('MOCK');
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [manualSnapshotBanner, setManualSnapshotBanner] = useState<string | null>(null);
+
+  // OI Drop Alert State
+  const [oiAlertConfig, setOiAlertConfig] = useState<OiAlertConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem('option_chalisa_oi_alert_config');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<OiAlertConfig>;
+        return {
+          minDrop:
+            typeof parsed.minDrop === 'number' && parsed.minDrop >= 10_000
+              ? parsed.minDrop
+              : DEFAULT_OI_ALERT_CONFIG.minDrop,
+          maxDrop:
+            parsed.maxDrop === null ||
+            (typeof parsed.maxDrop === 'number' && parsed.maxDrop > 0)
+              ? parsed.maxDrop
+              : null,
+          soundEnabled:
+            typeof parsed.soundEnabled === 'boolean'
+              ? parsed.soundEnabled
+              : DEFAULT_OI_ALERT_CONFIG.soundEnabled,
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_OI_ALERT_CONFIG;
+  });
+  const [oiAlerts, setOiAlerts] = useState<OiDropAlert[]>([]);
+  const [oiToasts, setOiToasts] = useState<OiDropAlert[]>([]);
+  const [isOiDrawerOpen, setIsOiDrawerOpen] = useState<boolean>(false);
+  const [oiWsConnected, setOiWsConnected] = useState<boolean>(false);
+  const [highlightedStrike, setHighlightedStrike] =
+    useState<HighlightedStrikeTarget | null>(null);
+  const [nseMarketStatus, setNseMarketStatus] = useState<NseMarketStatus>(() =>
+    getNseMarketStatus()
+  );
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const oiWsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef<number>(0);
+  const syncSeqRef = useRef<number>(0);
+  const userForcedMockRef = useRef<boolean>(false);
+  const liveOiBaselineRef = useRef<Map<string, number>>(new Map());
+  const oiSeenMapRef = useRef<Map<string, SeenOiAlertRecord>>(new Map());
+  const oiExternalIdsRef = useRef<Set<string>>(new Set());
+  const oiToastTimersRef = useRef<Map<string, number>>(new Map());
+  const oiAlertConfigRef = useRef<OiAlertConfig>(oiAlertConfig);
+  const isOiDrawerOpenRef = useRef<boolean>(isOiDrawerOpen);
+  const feedModeRef = useRef<FeedMode>(feedMode);
+  const feedConfigRef = useRef<FeedConfig>(feedConfig);
+  const expiriesRef = useRef<ExpiryOption[]>(expiries);
+  const selectedExpiryRef = useRef(selectedExpiry);
+  const symbolRef = useRef(symbol);
+  const marketRef = useRef(market);
+
+  oiAlertConfigRef.current = oiAlertConfig;
+  isOiDrawerOpenRef.current = isOiDrawerOpen;
+  feedModeRef.current = feedMode;
+  feedConfigRef.current = feedConfig;
+  expiriesRef.current = expiries;
+  selectedExpiryRef.current = selectedExpiry;
+  symbolRef.current = symbol;
+  marketRef.current = market;
+
+  const upstoxConnected = Boolean(upstoxToken.trim() || feedConfig.apiToken.trim());
+
+  const isLiveFeedActive =
+    feedMode === 'LIVE' &&
+    (liveStatus === 'CONNECTED' || liveStatus === 'REST_POLLING' || oiWsConnected);
+
+  // Clean #upstox_token=... / #upstox_auth_error=... from URL hash on mount
+  useEffect(() => {
+    const { token, authError } = consumeUpstoxTokenFromHash();
+    if (token) {
+      setUpstoxToken(token);
+      setUpstoxAuthError(null);
+      userForcedMockRef.current = false;
+    } else if (authError) {
+      setUpstoxAuthError(`Upstox login error: ${authError}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncClock = () => {
+      setNseMarketStatus(getNseMarketStatus());
+    };
+    syncClock();
+    const timer = window.setInterval(syncClock, 10_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const updateOiAlertConfig = useCallback((patch: Partial<OiAlertConfig>) => {
+    setOiAlertConfig((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        window.localStorage.setItem(
+          'option_chalisa_oi_alert_config',
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const dismissOiToast = useCallback((id: string) => {
+    const timer = oiToastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      oiToastTimersRef.current.delete(id);
+    }
+    setOiToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushOiAlerts = useCallback((incoming: OiDropAlert[]) => {
+    if (incoming.length === 0) return;
+    // Guard: only trigger during active Live Feed AND active NSE market hours (Mon-Fri 09:15-15:30 IST)
+    if (feedModeRef.current !== 'LIVE') return;
+    if (!isNseMarketOpenIst()) return;
+
+    const cfg = oiAlertConfigRef.current;
+    const fresh: OiDropAlert[] = [];
+
+    for (const item of incoming) {
+      if (item.source === 'MOCK_SIM') continue;
+      if (!matchesOiDropConfig(item.dropAmount, cfg)) continue;
+      if (oiExternalIdsRef.current.has(item.id)) continue;
+      oiExternalIdsRef.current.add(item.id);
+      if (oiExternalIdsRef.current.size > 500) {
+        const firstKey = oiExternalIdsRef.current.values().next().value;
+        if (firstKey) oiExternalIdsRef.current.delete(firstKey);
+      }
+      fresh.push({
+        ...item,
+        read: isOiDrawerOpenRef.current,
+      });
+    }
+
+    if (fresh.length === 0) return;
+
+    setOiAlerts((prev) => [...fresh, ...prev].slice(0, 120));
+    setOiToasts((prev) => [...fresh, ...prev].slice(0, 3));
+
+    for (const toastItem of fresh) {
+      const timerId = window.setTimeout(() => {
+        oiToastTimersRef.current.delete(toastItem.id);
+        setOiToasts((prev) => prev.filter((t) => t.id !== toastItem.id));
+      }, 7000);
+      oiToastTimersRef.current.set(toastItem.id, timerId);
+    }
+
+    if (cfg.soundEnabled && isNseMarketOpenIst()) {
+      playOiDropChime();
+    }
+  }, []);
+
+  useEffect(() => {
+    const timersMap = oiToastTimersRef.current;
+    return () => {
+      for (const t of timersMap.values()) {
+        window.clearTimeout(t);
+      }
+      timersMap.clear();
+    };
+  }, []);
+
+  const atmStrike = useMemo(() => getATMStrike(spot, chain), [spot, chain]);
+  const pcr = useMemo(
+    () => computeSafePCR(chain, pcrOverride),
+    [chain, pcrOverride]
+  );
+  const maxPain = useMemo(
+    () => (maxPainOverride !== undefined ? maxPainOverride : calculateMaxPain(chain)),
+    [maxPainOverride, chain]
+  );
+
+  const strategyMetrics = useMemo(
+    () =>
+      computeStrategyMetrics(
+        legs,
+        chain,
+        spot,
+        selectedExpiry.daysToExpiry,
+        expiries
+      ),
+    [legs, chain, spot, selectedExpiry.daysToExpiry, expiries]
+  );
+
+  const applyParsedFeed = useCallback(
+    (
+      rawJson: unknown,
+      options?: { expectedSymbol?: string; isRestSnapshot?: boolean }
+    ): { ok: boolean; error?: string; isEmpty?: boolean } => {
+      const current = marketRef.current;
+      const expectedSym = (options?.expectedSymbol ?? symbolRef.current)
+        .trim()
+        .toUpperCase();
+
+      const parsed = parseIncomingFeedPayload(
+        rawJson,
+        current.chain,
+        current.spot,
+        selectedExpiryRef.current.daysToExpiry,
+        Boolean(options?.isRestSnapshot)
+      );
+
+      if (!parsed) {
+        return { ok: false, error: 'Backend returned an unrecognizable payload.' };
+      }
+
+      // Discard stale frames belonging to another symbol
+      if (parsed.symbol && parsed.symbol !== expectedSym) {
+        return { ok: false };
+      }
+
+      if (parsed.error) {
+        return { ok: false, error: parsed.error };
+      }
+
+      if (parsed.expiries && parsed.expiries.length > 0) {
+        expiriesRef.current = parsed.expiries;
+        setExpiries(parsed.expiries);
+        const currentExpId = selectedExpiryRef.current.id;
+        const targetExp =
+          (parsed.expiry &&
+            parsed.expiries.find((e) => e.id === parsed.expiry)) ||
+          parsed.expiries.find((e) => e.id === currentExpId) ||
+          parsed.expiries[0];
+        if (targetExp.id !== currentExpId) {
+          selectedExpiryRef.current = targetExp;
+          setSelectedExpiryId(targetExp.id);
+        }
+      } else if (parsed.expiry) {
+        const match = expiriesRef.current.find((e) => e.id === parsed.expiry);
+        if (match && match.id !== selectedExpiryRef.current.id) {
+          selectedExpiryRef.current = match;
+          setSelectedExpiryId(match.id);
+        }
+      }
+
+      if (parsed.isEmptyRows && !parsed.spot) {
+        return {
+          ok: false,
+          isEmpty: true,
+          error: `Backend returned empty option chain rows for ${expectedSym}.`,
+        };
+      }
+
+      if (feedModeRef.current === 'LIVE' && parsed.chain && parsed.chain.length > 0) {
+        const drops = detectChainOiDrops({
+          symbol: expectedSym,
+          expiry: parsed.expiry || selectedExpiryRef.current.id,
+          nextChain: parsed.chain,
+          config: oiAlertConfigRef.current,
+          source: options?.isRestSnapshot ? 'REST_ALERT' : 'LIVE_TICK',
+          liveOiMap: liveOiBaselineRef.current,
+          seenMap: oiSeenMapRef.current,
+        });
+        if (drops.length > 0) {
+          pushOiAlerts(drops);
+        }
+      }
+
+      setMarket((prev) => {
+        const nextSpot = parsed.spot ?? prev.spot;
+        const nextChain = parsed.chain ?? prev.chain;
+        let nextFut = parsed.futPrice;
+        if (nextFut === undefined) {
+          if (parsed.spot !== undefined && prev.spot > 0) {
+            const rawBasis = prev.futPrice - prev.spot;
+            const maxSensibleBasis = parsed.spot * 0.05;
+            const safeBasis =
+              Math.abs(rawBasis) <= maxSensibleBasis ? rawBasis : 0;
+            nextFut = Number((parsed.spot + safeBasis).toFixed(2));
+          } else {
+            nextFut = prev.futPrice;
+          }
+        }
+
+        return {
+          ...prev,
+          spot: nextSpot,
+          prevClose: parsed.prevClose ?? prev.prevClose,
+          futPrice: nextFut,
+          indiaVix: parsed.indiaVix ?? prev.indiaVix,
+          ivp: parsed.ivp ?? prev.ivp,
+          pcrOverride:
+            nextChain.length > 0
+              ? undefined
+              : parsed.pcr ?? prev.pcrOverride,
+          maxPainOverride:
+            parsed.maxPain ?? (parsed.chain ? undefined : prev.maxPainOverride),
+          chain: nextChain,
+        };
+      });
+
+      if (parsed.isEmptyRows) {
+        return {
+          ok: false,
+          isEmpty: true,
+          error: `Backend returned empty option chain rows for ${expectedSym} (${selectedExpiryRef.current.id}).`,
+        };
+      }
+
+      return { ok: true };
+    },
+    [pushOiAlerts]
+  );
+
+  const activeInstrument = useMemo(
+    () =>
+      fnoInstruments.find((inst) => inst.symbol === symbol) ||
+      getBuiltinInstrument(symbol),
+    [fnoInstruments, symbol]
+  );
+
+  // Mock Simulation runs in MOCK mode OR as final fallback when both WS and REST are unavailable
+  const shouldRunFallbackSim =
+    isSimRunning &&
+    (feedMode === 'MOCK' ||
+      (liveStatus !== 'CONNECTED' && liveStatus !== 'REST_POLLING'));
+
+  useEffect(() => {
+    if (!shouldRunFallbackSim) return;
+
+    const timer = window.setInterval(() => {
+      const prev = marketRef.current;
+      const { nextSpot, nextChain } = stepSimulatedChain(
+        prev.spot,
+        prev.chain,
+        selectedExpiry,
+        activeInstrument.spot,
+        activeInstrument.lotSize
+      );
+      const basis = prev.futPrice - prev.spot;
+      setMarket({
+        ...prev,
+        spot: nextSpot,
+        futPrice: Number((nextSpot + basis).toFixed(2)),
+        pcrOverride: undefined,
+        maxPainOverride: undefined,
+        chain: nextChain,
+      });
+    }, 1500);
+
+    return () => window.clearInterval(timer);
+  }, [shouldRunFallbackSim, selectedExpiry, activeInstrument]);
+
+  // Dedicated ws://127.0.0.1:8000/ws/oi-alerts + /api/oi-alerts fallback listener when LIVE & NSE Market Open
+  useEffect(() => {
+    if (feedMode !== 'LIVE' || !nseMarketStatus.isMarketOpen) {
+      if (oiWsRef.current) {
+        oiWsRef.current.close();
+        oiWsRef.current = null;
+      }
+      setOiWsConnected(false);
+      return;
+    }
+
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
+    let pollTimer: number | null = null;
+
+    const pollOiAlertsRest = async () => {
+      if (cancelled) return;
+      const cfg = feedConfigRef.current;
+      const baseUrl = deriveOiAlertsRestUrl(cfg.restUrl);
+      const alertCfg = oiAlertConfigRef.current;
+      const params = new URLSearchParams({
+        min_drop: String(alertCfg.minDrop),
+        indices: OI_ALERT_INDEX_LIST.join(','),
+      });
+      if (alertCfg.maxDrop !== null) {
+        params.set('max_drop', String(alertCfg.maxDrop));
+      }
+      const headers = buildBackendHeaders(cfg.apiToken);
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 2500);
+      try {
+        const res = await fetch(`${baseUrl}?${params.toString()}`, {
+          headers,
+          signal: controller.signal,
+        });
+        window.clearTimeout(timeout);
+        if (!cancelled && res.ok) {
+          const json = await res.json();
+          const parsed = parseBackendOiAlertPayload(json, 'REST_ALERT');
+          if (parsed.length > 0) {
+            pushOiAlerts(parsed);
+          }
+        }
+      } catch {
+        window.clearTimeout(timeout);
+      }
+    };
+
+    const connectOiAlertsWs = () => {
+      if (cancelled) return;
+      if (oiWsRef.current) {
+        oiWsRef.current.onopen = null;
+        oiWsRef.current.onmessage = null;
+        oiWsRef.current.onerror = null;
+        oiWsRef.current.onclose = null;
+        oiWsRef.current.close();
+        oiWsRef.current = null;
+      }
+
+      const wsUrl = deriveOiAlertsWsUrl(feedConfigRef.current.wsUrl);
+      try {
+        const sock = new WebSocket(wsUrl);
+        oiWsRef.current = sock;
+
+        sock.onopen = () => {
+          if (cancelled) return;
+          setOiWsConnected(true);
+          const cfg = oiAlertConfigRef.current;
+          try {
+            sock.send(
+              JSON.stringify({
+                type: 'SUBSCRIBE_OI_ALERTS',
+                min_drop: cfg.minDrop,
+                max_drop: cfg.maxDrop,
+                indices: OI_ALERT_INDEX_LIST,
+              })
+            );
+          } catch {
+            // ignore
+          }
+        };
+
+        sock.onmessage = (ev) => {
+          if (cancelled) return;
+          try {
+            const payload = JSON.parse(ev.data);
+            const parsed = parseBackendOiAlertPayload(payload, 'WS_ALERT');
+            if (parsed.length > 0) {
+              pushOiAlerts(parsed);
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        };
+
+        sock.onerror = () => {
+          if (!cancelled) setOiWsConnected(false);
+        };
+
+        sock.onclose = () => {
+          if (cancelled) return;
+          setOiWsConnected(false);
+          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(() => {
+            if (!cancelled && feedModeRef.current === 'LIVE') {
+              connectOiAlertsWs();
+            }
+          }, 5000);
+        };
+      } catch {
+        setOiWsConnected(false);
+      }
+    };
+
+    connectOiAlertsWs();
+    void pollOiAlertsRest();
+    pollTimer = window.setInterval(() => {
+      if (!oiWsRef.current || oiWsRef.current.readyState !== WebSocket.OPEN) {
+        void pollOiAlertsRest();
+      }
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (oiWsRef.current) {
+        oiWsRef.current.onopen = null;
+        oiWsRef.current.onmessage = null;
+        oiWsRef.current.onerror = null;
+        oiWsRef.current.onclose = null;
+        oiWsRef.current.close();
+        oiWsRef.current = null;
+      }
+      setOiWsConnected(false);
+    };
+  }, [feedMode, nseMarketStatus.isMarketOpen, feedConfig.wsUrl, feedConfig.restUrl, pushOiAlerts]);
+
+  // Sync threshold changes to open /ws/oi-alerts socket
+  useEffect(() => {
+    if (oiWsRef.current && oiWsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        oiWsRef.current.send(
+          JSON.stringify({
+            type: 'UPDATE_OI_THRESHOLDS',
+            min_drop: oiAlertConfig.minDrop,
+            max_drop: oiAlertConfig.maxDrop,
+            indices: OI_ALERT_INDEX_LIST,
+          })
+        );
+      } catch {
+        // ignore
+      }
+    }
+  }, [oiAlertConfig.minDrop, oiAlertConfig.maxDrop]);
+
+  // Fetch F&O instruments list from backend on mount & whenever backend URL/token updates (works in Free Preview too)
+  useEffect(() => {
+    const cleanBase = normalizeRestBaseUrl(feedConfig.restUrl);
+    if (!cleanBase) {
+      setBackendInstrumentsSynced(false);
+      return;
+    }
+
+    let cancelled = false;
+    const headers = buildBackendHeaders(feedConfig.apiToken);
+
+    const loadInstruments = async () => {
+      for (const url of [
+        `${cleanBase}/api/instruments`,
+        `${cleanBase}/instruments`,
+        `${cleanBase}/api/symbols`,
+        `${cleanBase}/symbols`,
+        `${cleanBase}/api/fno-stocks`,
+      ]) {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 2500);
+        try {
+          const res = await fetch(url, { headers, signal: controller.signal });
+          window.clearTimeout(timer);
+          if (res.ok) {
+            const json = await res.json();
+            const parsed = parseBackendInstruments(json);
+            if (!cancelled && parsed.length > 0) {
+              registerRuntimeInstruments(parsed);
+              setFnoInstruments((prev) => mergeFnoInstruments(prev, parsed));
+              setBackendInstrumentsSynced(true);
+              return;
+            }
+          }
+        } catch {
+          window.clearTimeout(timer);
+        }
+      }
+      if (!cancelled) setBackendInstrumentsSynced(false);
+    };
+
+    void loadInstruments();
+    return () => {
+      cancelled = true;
+    };
+  }, [feedMode, feedConfig.restUrl, feedConfig.apiToken, upstoxToken, liveStatus]);
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const closeSocket = useCallback(() => {
+    clearReconnectTimer();
+    if (wsRef.current) {
+      wsRef.current.onopen = null;
+      wsRef.current.onmessage = null;
+      wsRef.current.onerror = null;
+      wsRef.current.onclose = null;
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+  }, [clearReconnectTimer]);
+
+  const wsFailureRef = useRef<string | null>(null);
+
+  const fetchBackendExpiries = useCallback(
+    async (
+      cfg: FeedConfig,
+      sym: string
+    ): Promise<{ ok: boolean; expiries: ExpiryOption[]; error?: string }> => {
+      const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
+      const headers = buildBackendHeaders(cfg.apiToken);
+
+      const query = `symbol=${encodeURIComponent(sym)}`;
+      const endpoints = [
+        `${cleanBase}/api/expiries?${query}`,
+        `${cleanBase}/expiries?${query}`,
+      ];
+
+      for (const url of endpoints) {
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 2500);
+        try {
+          const res = await fetch(url, { headers, signal: controller.signal });
+          window.clearTimeout(timeoutId);
+          if (res.ok) {
+            const json = await res.json();
+            const parsed = parseBackendExpiries(json);
+            if (parsed.length > 0) {
+              return { ok: true, expiries: parsed };
+            }
+          }
+        } catch {
+          window.clearTimeout(timeoutId);
+        }
+      }
+
+      return { ok: false, expiries: [] };
+    },
+    []
+  );
+
+  const fetchRestSnapshot = useCallback(
+    async (
+      cfg: FeedConfig,
+      sym: string,
+      expiryInput?: string
+    ): Promise<{ ok: boolean; url?: string; error?: string; isEmpty?: boolean }> => {
+      const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
+      const headers = buildBackendHeaders(cfg.apiToken);
+
+      const normalizedExpiry = expiryInput ? normalizeExpiryToIso(expiryInput) : '';
+      const query = normalizedExpiry
+        ? `symbol=${encodeURIComponent(sym)}&expiry=${encodeURIComponent(
+            normalizedExpiry
+          )}`
+        : `symbol=${encodeURIComponent(sym)}`;
+      const endpoints = [
+        `${cleanBase}/api/option-chain?${query}`,
+        `${cleanBase}/option-chain?${query}`,
+      ];
+
+      for (const url of endpoints) {
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 3500);
+
+        try {
+          const res = await fetch(url, { headers, signal: controller.signal });
+          window.clearTimeout(timeoutId);
+
+          if (res.ok) {
+            const json = await res.json();
+            const applied = applyParsedFeed(json, {
+              expectedSymbol: sym,
+              isRestSnapshot: true,
+            });
+            if (!applied.ok) {
+              return {
+                ok: false,
+                url,
+                isEmpty: applied.isEmpty,
+                error:
+                  applied.error ||
+                  `Invalid or mismatched payload returned from ${url}`,
+              };
+            }
+            return { ok: true, url };
+          }
+
+          if (res.status !== 404) {
+            let errDetail = '';
+            try {
+              const errJson = await res.json();
+              if (errJson && typeof errJson === 'object') {
+                errDetail =
+                  (errJson as Record<string, string>).detail ||
+                  (errJson as Record<string, string>).error ||
+                  (errJson as Record<string, string>).message ||
+                  '';
+              }
+            } catch {
+              // ignore non-json error body
+            }
+            return {
+              ok: false,
+              url,
+              error: `REST ${res.status} ${res.statusText}${
+                errDetail ? `: ${errDetail}` : ''
+              } (${url})`,
+            };
+          }
+        } catch (err) {
+          window.clearTimeout(timeoutId);
+          const msg =
+            err instanceof DOMException && err.name === 'AbortError'
+              ? `REST request timed out at ${url}`
+              : err instanceof Error
+              ? `REST ${err.name}: ${err.message} at ${url}`
+              : `REST connection failed at ${url}`;
+          return { ok: false, url, error: msg };
+        }
+      }
+
+      return {
+        ok: false,
+        error: `No option-chain REST endpoint (404) at ${cleanBase}`,
+      };
+    },
+    [applyParsedFeed]
+  );
+
+  const sendWsSubscribe = useCallback((sym: string, expiryIso: string) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'SUBSCRIBE',
+            symbol: sym,
+            expiry: expiryIso,
+          })
+        );
+      } catch {
+        // ignore send errors on closing socket
+      }
+    }
+  }, []);
+
+  const syncSymbolFromBackend = useCallback(
+    async (sym: string, cfg: FeedConfig, seq: number) => {
+      // 1. Fetch valid expiries for the selected symbol first
+      const expRes = await fetchBackendExpiries(cfg, sym);
+      if (syncSeqRef.current !== seq || symbolRef.current !== sym) return;
+
+      let targetExpiryId = selectedExpiryRef.current.id;
+
+      if (expRes.ok && expRes.expiries.length > 0) {
+        expiriesRef.current = expRes.expiries;
+        selectedExpiryRef.current = expRes.expiries[0];
+        setExpiries(expRes.expiries);
+        targetExpiryId = expRes.expiries[0].id;
+        setSelectedExpiryId(targetExpiryId);
+      } else {
+        // Fallback: call /api/option-chain?symbol=... without stale expiry so backend returns nearest expiry
+        const noExpSnapshot = await fetchRestSnapshot(cfg, sym);
+        if (syncSeqRef.current !== seq || symbolRef.current !== sym) return;
+        if (noExpSnapshot.ok) {
+          setLiveStatus((prev) =>
+            prev === 'CONNECTED' ? 'CONNECTED' : 'REST_POLLING'
+          );
+          setLiveError(null);
+          sendWsSubscribe(sym, selectedExpiryRef.current.id);
+          return;
+        }
+      }
+
+      // 2. Fetch option chain for (symbol, nearest valid expiry)
+      const chainRes = await fetchRestSnapshot(cfg, sym, targetExpiryId);
+      if (syncSeqRef.current !== seq || symbolRef.current !== sym) return;
+
+      if (chainRes.ok) {
+        setLiveStatus((prev) =>
+          prev === 'CONNECTED' ? 'CONNECTED' : 'REST_POLLING'
+        );
+        setLiveError(null);
+      } else if (chainRes.error) {
+        setLiveError(chainRes.error);
+      }
+
+      // 3. Update WebSocket subscription to exact symbol & expiry
+      sendWsSubscribe(sym, targetExpiryId);
+    },
+    [fetchBackendExpiries, fetchRestSnapshot, sendWsSubscribe]
+  );
+
+  // REST Polling whenever LIVE mode is active and WebSocket is not CONNECTED
+  useEffect(() => {
+    if (feedMode !== 'LIVE' || liveStatus === 'CONNECTED') return;
+
+    let cancelled = false;
+    const pollOnce = async () => {
+      const activeSym = symbolRef.current;
+      const activeExp = normalizeExpiryToIso(
+        selectedExpiryRef.current.id || selectedExpiryRef.current.shortLabel
+      );
+      const result = await fetchRestSnapshot(
+        feedConfigRef.current,
+        activeSym,
+        activeExp
+      );
+      if (
+        cancelled ||
+        feedModeRef.current !== 'LIVE' ||
+        symbolRef.current !== activeSym
+      ) {
+        return;
+      }
+
+      if (result.ok) {
+        setLiveStatus((prev) => (prev === 'CONNECTED' ? 'CONNECTED' : 'REST_POLLING'));
+        setLiveError(null);
+      } else {
+        setLiveStatus((prev) => (prev === 'CONNECTED' ? 'CONNECTED' : 'RECONNECTING'));
+        const parts = [wsFailureRef.current, result.error].filter(Boolean);
+        setLiveError(
+          parts.length > 0
+            ? `${parts.join(' · ')}`
+            : 'Unable to sync option chain from local backend.'
+        );
+      }
+    };
+
+    void pollOnce();
+    const pollTimer = window.setInterval(() => {
+      void pollOnce();
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollTimer);
+    };
+  }, [feedMode, liveStatus, fetchRestSnapshot]);
+
+  const connectWebSocket = useCallback(
+    (cfg: FeedConfig, isRetry = false) => {
+      closeSocket();
+
+      if (!cfg.wsUrl.trim()) {
+        wsFailureRef.current = 'WebSocket URL is empty.';
+        setLiveStatus('RECONNECTING');
+        setLiveError('WebSocket URL is empty. Attempting REST polling fallback...');
+        return;
+      }
+
+      if (!isRetry) {
+        reconnectAttemptRef.current = 0;
+        wsFailureRef.current = null;
+      }
+
+      try {
+        setLiveStatus((prev) =>
+          isRetry ? (prev === 'REST_POLLING' ? 'REST_POLLING' : 'RECONNECTING') : 'CONNECTING'
+        );
+        if (!isRetry) setLiveError(null);
+
+        const socket = new WebSocket(cfg.wsUrl.trim());
+        wsRef.current = socket;
+
+        socket.onopen = () => {
+          reconnectAttemptRef.current = 0;
+          wsFailureRef.current = null;
+          setLiveStatus('CONNECTED');
+          setLiveError(null);
+          const activeToken = cfg.apiToken.trim() || getStoredUpstoxToken();
+          socket.send(
+            JSON.stringify({
+              type: 'AUTH_SUBSCRIBE',
+              symbol: symbolRef.current,
+              expiry: normalizeExpiryToIso(
+                selectedExpiryRef.current.id || selectedExpiryRef.current.shortLabel
+              ),
+              token: activeToken,
+              clientId: cfg.clientId,
+            })
+          );
+        };
+
+        socket.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(event.data);
+            const applied = applyParsedFeed(payload, {
+              expectedSymbol: symbolRef.current,
+              isRestSnapshot: false,
+            });
+            if (!applied.ok && applied.error) {
+              setLiveError(applied.error);
+            } else if (applied.ok) {
+              setLiveError(null);
+            }
+          } catch (err) {
+            setLiveError(
+              err instanceof Error
+                ? `Invalid WebSocket JSON frame: ${err.message}`
+                : 'Invalid JSON frame received from WebSocket.'
+            );
+          }
+        };
+
+        const scheduleReconnect = (reason: string) => {
+          if (feedModeRef.current !== 'LIVE') return;
+          wsFailureRef.current = reason;
+          setLiveStatus((prev) =>
+            prev === 'REST_POLLING' ? 'REST_POLLING' : 'RECONNECTING'
+          );
+          setLiveError(reason);
+
+          clearReconnectTimer();
+          const attempt = reconnectAttemptRef.current;
+          const delayMs = Math.min(2500 * Math.pow(1.5, attempt), 10000);
+          reconnectAttemptRef.current = attempt + 1;
+
+          reconnectTimerRef.current = window.setTimeout(() => {
+            if (feedModeRef.current === 'LIVE') {
+              connectWebSocket(feedConfigRef.current, true);
+            }
+          }, delayMs);
+        };
+
+        socket.onerror = () => {
+          scheduleReconnect(`WS failed at ${cfg.wsUrl}.`);
+        };
+
+        socket.onclose = (ev) => {
+          if (feedModeRef.current === 'LIVE') {
+            scheduleReconnect(
+              `WS closed (code ${ev.code}${ev.reason ? `: ${ev.reason}` : ''}) at ${cfg.wsUrl}.`
+            );
+          }
+        };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? `WS ${err.name}: ${err.message}`
+            : `Failed to open WebSocket at ${cfg.wsUrl}.`;
+        wsFailureRef.current = msg;
+        setLiveStatus('RECONNECTING');
+        setLiveError(msg);
+      }
+    },
+    [applyParsedFeed, clearReconnectTimer, closeSocket]
+  );
+
+  useEffect(() => {
+    return () => closeSocket();
+  }, [closeSocket]);
+
+  // Auto-discover backend live option chain on mount and whenever Upstox token updates
+  useEffect(() => {
+    let cancelled = false;
+    const probeLocalBackend = async () => {
+      const cfg = feedConfigRef.current;
+      const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
+      const headers = buildBackendHeaders(cfg.apiToken);
+
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 2200);
+      try {
+        const res = await fetch(
+          `${cleanBase}/api/expiries?symbol=${encodeURIComponent(symbolRef.current)}`,
+          { headers, signal: controller.signal }
+        );
+        window.clearTimeout(timer);
+        if (!cancelled && res.ok && !userForcedMockRef.current) {
+          const seq = ++syncSeqRef.current;
+          setFeedMode('LIVE');
+          connectWebSocket(cfg, false);
+          void syncSymbolFromBackend(symbolRef.current, cfg, seq);
+          return;
+        }
+        if (res.status === 401) {
+          // Backend reachable in Free Preview mode (no Upstox token yet)
+          return;
+        }
+      } catch {
+        window.clearTimeout(timer);
+      }
+
+      // Secondary probe on /api/option-chain if /api/expiries wasn't exposed
+      const controller2 = new AbortController();
+      const timer2 = window.setTimeout(() => controller2.abort(), 2200);
+      try {
+        const res2 = await fetch(
+          `${cleanBase}/api/option-chain?symbol=${encodeURIComponent(symbolRef.current)}`,
+          { headers, signal: controller2.signal }
+        );
+        window.clearTimeout(timer2);
+        if (!cancelled && res2.ok && !userForcedMockRef.current) {
+          const seq = ++syncSeqRef.current;
+          setFeedMode('LIVE');
+          connectWebSocket(cfg, false);
+          void syncSymbolFromBackend(symbolRef.current, cfg, seq);
+        }
+      } catch {
+        window.clearTimeout(timer2);
+      }
+    };
+
+    void probeLocalBackend();
+    return () => {
+      cancelled = true;
+    };
+  }, [connectWebSocket, syncSymbolFromBackend, upstoxToken]);
+
+  const handleConnectUpstox = useCallback(async () => {
+    setIsConnectingUpstox(true);
+    setUpstoxAuthError(null);
+    const result = await requestUpstoxLoginUrl(feedConfigRef.current.restUrl);
+    if (result.ok && result.authUrl) {
+      window.location.assign(result.authUrl);
+      return;
+    }
+    setIsConnectingUpstox(false);
+    setUpstoxAuthError(
+      result.error || 'Failed to initiate Upstox OAuth login.'
+    );
+  }, []);
+
+  const handleDisconnectUpstox = useCallback(() => {
+    clearStoredUpstoxToken();
+    setUpstoxToken('');
+    setUpstoxAuthError(null);
+    setFeedConfig((prev) => {
+      const next = { ...prev, apiToken: '' };
+      feedConfigRef.current = next;
+      return next;
+    });
+    liveOiBaselineRef.current.clear();
+    userForcedMockRef.current = true;
+    closeSocket();
+    if (oiWsRef.current) {
+      oiWsRef.current.onopen = null;
+      oiWsRef.current.onmessage = null;
+      oiWsRef.current.onerror = null;
+      oiWsRef.current.onclose = null;
+      oiWsRef.current.close();
+      oiWsRef.current = null;
+    }
+    setOiWsConnected(false);
+    setFeedMode('MOCK');
+    setLiveStatus('MOCK');
+    setLiveError(null);
+  }, [closeSocket]);
+
+  const handleChangeFeedMode = (mode: FeedMode) => {
+    liveOiBaselineRef.current.clear();
+    if (mode === 'MOCK') {
+      userForcedMockRef.current = true;
+      closeSocket();
+      setFeedMode('MOCK');
+      setLiveStatus('MOCK');
+      setLiveError(null);
+    } else {
+      userForcedMockRef.current = false;
+      setFeedMode('LIVE');
+      connectWebSocket(feedConfig, false);
+      const seq = ++syncSeqRef.current;
+      void syncSymbolFromBackend(symbolRef.current, feedConfig, seq);
+    }
+  };
+
+  const handleChangeSymbol = (nextSymbol: string) => {
+    liveOiBaselineRef.current.clear();
+    const normalizedSym = nextSymbol.trim().toUpperCase();
+    const seq = ++syncSeqRef.current;
+    const base =
+      fnoInstruments.find((inst) => inst.symbol === normalizedSym) ||
+      getBuiltinInstrument(normalizedSym);
+
+    // Reset expiries to valid future dates for this symbol immediately (never keep stale expiry)
+    const symbolDefaultExpiries = buildDefaultExpiries(normalizedSym);
+    const nearestExpiry = symbolDefaultExpiries[0];
+
+    symbolRef.current = normalizedSym;
+    expiriesRef.current = symbolDefaultExpiries;
+    selectedExpiryRef.current = nearestExpiry;
+    setSymbol(normalizedSym);
+    setExpiries(symbolDefaultExpiries);
+    setSelectedExpiryId(nearestExpiry.id);
+
+    const nextChain = generateInitialOptionChain(
+      base.spot,
+      nearestExpiry,
+      base.strikeStep,
+      base.lotSize
+    );
+    setMarket({
+      spot: base.spot,
+      prevClose: base.prevClose,
+      futPrice: base.futPrice,
+      indiaVix: base.vix,
+      ivp: base.ivp,
+      pcrOverride: undefined,
+      maxPainOverride: undefined,
+      chain: nextChain,
+    });
+    setStrikeSearch('');
+    setLegs([]);
+    setIsBasketOpen(false);
+    setLiveError(null);
+
+    if (feedMode === 'LIVE') {
+      void syncSymbolFromBackend(normalizedSym, feedConfig, seq);
+    }
+  };
+
+  const handleSelectExpiry = (nextExpiryId: string) => {
+    const nextExp = expiries.find((e) => e.id === nextExpiryId);
+    if (!nextExp) return;
+    liveOiBaselineRef.current.clear();
+    const seq = ++syncSeqRef.current;
+    selectedExpiryRef.current = nextExp;
+    setSelectedExpiryId(nextExpiryId);
+
+    const normalizedExp = normalizeExpiryToIso(
+      nextExp.id || nextExp.shortLabel
+    );
+
+    if (feedMode === 'LIVE') {
+      setMarket((prev) => ({
+        ...prev,
+        pcrOverride: undefined,
+        maxPainOverride: undefined,
+      }));
+      setLiveError(null);
+      sendWsSubscribe(symbol, normalizedExp);
+      void (async () => {
+        const res = await fetchRestSnapshot(feedConfig, symbol, normalizedExp);
+        if (syncSeqRef.current !== seq || symbolRef.current !== symbol) return;
+        if (!res.ok && res.error) {
+          setLiveError(res.error);
+        } else if (res.ok) {
+          setLiveError(null);
+        }
+      })();
+      return;
+    }
+
+    const nextChain = generateInitialOptionChain(
+      spot,
+      nextExp,
+      activeInstrument.strikeStep,
+      activeInstrument.lotSize
+    );
+    setMarket((prev) => ({
+      ...prev,
+      pcrOverride: undefined,
+      maxPainOverride: undefined,
+      chain: nextChain,
+    }));
+
+    setLegs((prevLegs) =>
+      prevLegs.map((leg) => {
+        const match = nextChain.find((r) => r.strike === leg.strike);
+        if (!match) return leg;
+        return {
+          ...leg,
+          entryPrice: leg.type === 'CE' ? match.call.ltp : match.put.ltp,
+        };
+      })
+    );
+  };
+
+  const handleAddLeg = (
+    side: TradeSide,
+    type: OptionType,
+    strike: number,
+    ltp: number
+  ) => {
+    const targetExpiry = selectedExpiry.id;
+    setLegs((prev) => {
+      const existingIdx = prev.findIndex(
+        (l) =>
+          l.symbol === symbol &&
+          l.side === side &&
+          l.type === type &&
+          l.strike === strike &&
+          l.expiry === targetExpiry &&
+          l.enabled
+      );
+      if (existingIdx >= 0) {
+        return prev.map((leg, i) =>
+          i === existingIdx ? { ...leg, lots: leg.lots + 1 } : leg
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: `leg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          symbol,
+          side,
+          type,
+          strike,
+          expiry: targetExpiry,
+          lots: 1,
+          entryPrice: ltp,
+          enabled: true,
+        },
+      ];
+    });
+
+    if (activeTab === 'OPTION_CHAIN') {
+      setIsBasketOpen(true);
+    }
+  };
+
+  const handleExecutePaperTrade = useCallback((): number => {
+    const active = legs.filter((l) => l.enabled);
+    if (active.length === 0) return 0;
+
+    const timestamp = new Date().toLocaleTimeString('en-IN', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+
+    const newOrders: OrderRecord[] = active.map((leg, idx) => ({
+      id: `ord-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+      timestamp,
+      symbol: leg.symbol,
+      side: leg.side,
+      type: leg.type,
+      strike: leg.strike,
+      lots: leg.lots,
+      price: leg.entryPrice,
+      status: 'EXECUTED',
+    }));
+
+    setOrders((prev) => [...newOrders, ...prev]);
+    return active.length;
+  }, [legs]);
+
+  const handleAddCustomLeg = () => {
+    const atmRow = chain.find((r) => r.strike === atmStrike) || chain[0];
+    const strike = atmRow ? atmRow.strike : atmStrike;
+    const entryPrice = atmRow ? atmRow.call.ltp : 100;
+    setLegs((prev) => [
+      ...prev,
+      {
+        id: `leg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        symbol,
+        side: 'BUY',
+        type: 'CE',
+        strike,
+        expiry: selectedExpiry.id,
+        lots: 1,
+        entryPrice,
+        enabled: true,
+      },
+    ]);
+  };
+
+  const handleInspectStrikeChart = (strike: number, type: OptionType) => {
+    setCandleChartTarget({
+      mode: 'OPTION',
+      strike,
+      optionType: type,
+      nonce: Date.now(),
+    });
+    setIsFloatingChartOpen(true);
+    setIsFloatingChartMinimized(false);
+    if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
+  };
+
+  const handleOpenSpotChart = () => {
+    setCandleChartTarget({
+      mode: 'SPOT',
+      nonce: Date.now(),
+    });
+    setIsFloatingChartOpen(true);
+    setIsFloatingChartMinimized(false);
+    if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
+  };
+
+  const handleOpenFutChart = () => {
+    setCandleChartTarget({
+      mode: 'FUT',
+      nonce: Date.now(),
+    });
+    setIsFloatingChartOpen(true);
+    setIsFloatingChartMinimized(false);
+    if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
+  };
+
+  const handleUpdateLeg = (id: string, patch: Partial<StrategyLeg>) => {
+    setLegs((prev) =>
+      prev.map((leg) => (leg.id === id ? { ...leg, ...patch } : leg))
+    );
+  };
+
+  const handleRemoveLeg = (id: string) => {
+    setLegs((prev) => prev.filter((leg) => leg.id !== id));
+  };
+
+  const handleApplyPreset = (preset: StrategyPresetKey) => {
+    setLegs(createPresetStrategy(preset, chain, spot, selectedExpiry.id, symbol));
+  };
+
+  const handleSelectTradeTool = (tool: TradeSubTool) => {
+    setTradeSubTool(tool);
+    setActiveTab('TRADE');
+    setIsBasketOpen(false);
+  };
+
+  const handleSelectAnalyseTool = (tool: AnalyseSubTool) => {
+    if (tool === 'OPTION_CHAIN') {
+      setActiveTab('OPTION_CHAIN');
+      return;
+    }
+    if (tool === 'LIVE_OPTIONS_CHARTS') {
+      setCandleChartTarget({
+        mode: 'SPOT',
+        nonce: Date.now(),
+      });
+    }
+    setAnalyseSubTool(tool);
+    setActiveTab('ANALYSE');
+    setIsBasketOpen(false);
+  };
+
+  const handleLoadStrategyIntoBuilder = (nextLegs: StrategyLeg[]) => {
+    const cloned = nextLegs.map((leg, idx) => ({
+      ...leg,
+      id: `leg-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+    }));
+    setLegs(cloned);
+    setTradeSubTool('STRATEGY_BUILDER');
+    setActiveTab('TRADE');
+    setIsBasketOpen(false);
+  };
+
+  const handleSaveDraft = (name: string, draftLegs: StrategyLeg[]) => {
+    if (draftLegs.length === 0) return;
+    const now = new Date().toLocaleTimeString('en-IN', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const cloned = draftLegs.map((leg, idx) => ({
+      ...leg,
+      id: `draft-leg-${Date.now()}-${idx}`,
+    }));
+    setDraftPortfolios((prev) => [
+      {
+        id: `draft-${Date.now()}`,
+        name,
+        symbol: cloned[0]?.symbol || symbol,
+        createdAt: `Today, ${now}`,
+        legs: cloned,
+      },
+      ...prev,
+    ]);
+  };
+
+  const handleCreateSampleDraft = (preset: StrategyPresetKey) => {
+    const presetLabels: Record<StrategyPresetKey, string> = {
+      BULL_CALL_SPREAD: 'Bull Call Spread',
+      IRON_CONDOR: 'Iron Condor',
+      LONG_STRADDLE: 'Long Straddle',
+      SHORT_STRANGLE: 'Short Strangle',
+    };
+    const generated = createPresetStrategy(
+      preset,
+      chain,
+      spot,
+      selectedExpiry.id,
+      symbol
+    );
+    handleSaveDraft(`${symbol} ${presetLabels[preset]}`, generated);
+  };
+
+  const handleApplyManualSnapshot = useCallback(
+    (
+      rawPayload: unknown
+    ): { ok: boolean; strikesCount: number; spot?: number; error?: string } => {
+      const parsed = parseIncomingFeedPayload(
+        rawPayload,
+        market.chain,
+        market.spot,
+        selectedExpiry.daysToExpiry
+      );
+
+      const hasChain = Boolean(parsed?.chain && parsed.chain.length > 0);
+      const hasSpot = parsed?.spot !== undefined;
+
+      if (!parsed || (!hasChain && !hasSpot)) {
+        return {
+          ok: false,
+          strikesCount: 0,
+          error:
+            'No recognizable strikes (strike / strike_price) or spot price found in JSON.',
+        };
+      }
+
+      closeSocket();
+      setFeedMode('MOCK');
+      setLiveStatus('MOCK');
+      setLiveError(null);
+      setIsSimRunning(false);
+
+      setMarket((prev) => ({
+        ...prev,
+        spot: parsed.spot ?? prev.spot,
+        prevClose: parsed.prevClose ?? prev.prevClose,
+        futPrice: parsed.futPrice ?? prev.futPrice,
+        indiaVix: parsed.indiaVix ?? prev.indiaVix,
+        ivp: parsed.ivp ?? prev.ivp,
+        pcrOverride: parsed.pcr ?? (parsed.chain ? undefined : prev.pcrOverride),
+        maxPainOverride:
+          parsed.maxPain ?? (parsed.chain ? undefined : prev.maxPainOverride),
+        chain: parsed.chain ?? prev.chain,
+      }));
+
+      const strikesCount = parsed.chain?.length ?? market.chain.length;
+      const spotText =
+        parsed.spot !== undefined ? ` · Spot ${parsed.spot.toFixed(2)}` : '';
+      setManualSnapshotBanner(
+        `Rendered pasted JSON snapshot (${strikesCount} strikes${spotText}). Simulation ticks paused.`
+      );
+      setActiveTab('OPTION_CHAIN');
+
+      return {
+        ok: true,
+        strikesCount,
+        spot: parsed.spot,
+      };
+    },
+    [closeSocket, market.chain, market.spot, selectedExpiry.daysToExpiry]
+  );
+
+  const oiUnreadCount = useMemo(
+    () => oiAlerts.filter((a) => !a.read).length,
+    [oiAlerts]
+  );
+
+  const handleOpenOiDrawer = () => {
+    setIsOiDrawerOpen(true);
+    setOiAlerts((prev) => prev.map((a) => (a.read ? a : { ...a, read: true })));
+  };
+
+  const handleInspectOiAlert = (alert: OiDropAlert) => {
+    setOiAlerts((prev) =>
+      prev.map((a) => (a.id === alert.id ? { ...a, read: true } : a))
+    );
+    dismissOiToast(alert.id);
+    setIsOiDrawerOpen(false);
+    setStrikeSearch('');
+    setActiveTab('OPTION_CHAIN');
+
+    if (alert.symbol !== symbolRef.current) {
+      handleChangeSymbol(alert.symbol);
+    }
+
+    setHighlightedStrike({
+      symbol: alert.symbol,
+      strike: alert.strike,
+      optionType: alert.optionType,
+      nonce: Date.now(),
+    });
+  };
+
+  const handleSimulateDropAlert = () => {
+    if (!isNseMarketOpenIst() || feedModeRef.current !== 'LIVE' || !isLiveFeedActive) {
+      return;
+    }
+    const activeChain = marketRef.current.chain;
+    const centerRow =
+      activeChain.find((r) => r.strike === atmStrike) ||
+      activeChain[Math.floor(activeChain.length / 2)];
+    const targetStrike = centerRow ? centerRow.strike : atmStrike;
+    const optType: OptionType = Math.random() > 0.5 ? 'CE' : 'PE';
+    const currentOi = centerRow
+      ? optType === 'CE'
+        ? centerRow.call.oi
+        : centerRow.put.oi
+      : 2_850_000;
+    const dropAmount = Math.max(oiAlertConfig.minDrop, 425_000);
+    const prevOi = currentOi + dropAmount;
+    const dropPct = Number(((dropAmount / prevOi) * 100).toFixed(1));
+    const nowMs = Date.now();
+
+    pushOiAlerts([
+      {
+        id: `oi-live-test-${symbol}-${targetStrike}-${optType}-${nowMs}`,
+        symbol: OI_ALERT_INDEX_LIST.includes(
+          symbol as (typeof OI_ALERT_INDEX_LIST)[number]
+        )
+          ? symbol
+          : 'NIFTY',
+        expiry: selectedExpiry.id,
+        strike: targetStrike,
+        optionType: optType,
+        dropAmount,
+        dropPct,
+        prevOi,
+        currentOi,
+        timestamp: formatIstTimestamp(nowMs),
+        createdAtMs: nowMs,
+        source: 'LIVE_TICK',
+        read: false,
+      },
+    ]);
+  };
+
+  const activeLegsCount = legs.filter((l) => l.enabled).length;
+
+  return (
+    <div id="top" className="flex min-h-screen flex-col bg-[#F5F7FA] text-[#0F172A]">
+      <Header
+        symbol={symbol}
+        activeTab={activeTab}
+        activeTradeTool={tradeSubTool}
+        activeAnalyseTool={analyseSubTool}
+        onChangeTab={setActiveTab}
+        onSelectTradeTool={handleSelectTradeTool}
+        onSelectAnalyseTool={handleSelectAnalyseTool}
+        activeLegsCount={activeLegsCount}
+        ordersCount={orders.length}
+        onOpenSettings={() => setIsFeedModalOpen(true)}
+        oiUnreadCount={oiUnreadCount}
+        oiSoundEnabled={oiAlertConfig.soundEnabled}
+        isNseMarketOpen={nseMarketStatus.isMarketOpen}
+        isLiveFeedActive={isLiveFeedActive}
+        onToggleOiSound={() =>
+          updateOiAlertConfig({ soundEnabled: !oiAlertConfig.soundEnabled })
+        }
+        onOpenOiAlerts={handleOpenOiDrawer}
+        upstoxConnected={upstoxConnected}
+        isConnectingUpstox={isConnectingUpstox}
+        onConnectUpstox={() => void handleConnectUpstox()}
+        onDisconnectUpstox={handleDisconnectUpstox}
+      />
+
+      <MarketStrip
+        symbol={symbol}
+        instruments={fnoInstruments}
+        backendInstrumentsSynced={backendInstrumentsSynced}
+        onChangeSymbol={handleChangeSymbol}
+        spot={spot}
+        prevClose={prevClose}
+        futPrice={futPrice}
+        indiaVix={indiaVix}
+        ivp={ivp}
+        pcr={pcr}
+        maxPain={maxPain}
+        expiries={expiries}
+        selectedExpiryId={selectedExpiryId}
+        onSelectExpiry={handleSelectExpiry}
+        perLot={perLot}
+        onTogglePerLot={() => setPerLot((prev) => !prev)}
+        strikeSearch={strikeSearch}
+        onChangeStrikeSearch={setStrikeSearch}
+        feedMode={feedMode}
+        onChangeFeedMode={handleChangeFeedMode}
+        liveStatus={liveStatus}
+        onOpenFeedSettings={() => setIsFeedModalOpen(true)}
+        activeChartMode={
+          isFloatingChartOpen ||
+          (activeTab === 'ANALYSE' && analyseSubTool === 'LIVE_OPTIONS_CHARTS')
+            ? candleChartTarget?.mode ?? 'SPOT'
+            : null
+        }
+        onOpenSpotChart={handleOpenSpotChart}
+        onOpenFutChart={handleOpenFutChart}
+      />
+
+      <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-3.5 sm:px-6">
+        <ErrorBoundary
+          title="OPTION CHALISA View Error"
+          onReset={() => setActiveTab('OPTION_CHAIN')}
+        >
+        {upstoxAuthError && (
+          <div
+            role="alert"
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-900"
+          >
+            <span>{upstoxAuthError}</span>
+            <button
+              type="button"
+              onClick={() => setUpstoxAuthError(null)}
+              className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+        {feedMode === 'LIVE' && liveError && (
+          <div
+            role="status"
+            className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs ${
+              liveStatus === 'REST_POLLING'
+                ? 'border-blue-200 bg-blue-50 text-blue-900'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
+          >
+            <span className="font-mono text-[11px]">{liveError}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {!upstoxConnected && (
+                <button
+                  type="button"
+                  onClick={() => void handleConnectUpstox()}
+                  className="rounded border border-blue-300 bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                >
+                  Connect Upstox
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsFeedModalOpen(true)}
+                className="rounded border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-50"
+              >
+                Feed Settings
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeFeedMode('MOCK')}
+                className="rounded border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-50"
+              >
+                Switch to Mock
+              </button>
+            </div>
+          </div>
+        )}
+        {manualSnapshotBanner && (
+          <div
+            role="status"
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900"
+          >
+            <span className="font-mono text-[11px]">{manualSnapshotBanner}</span>
+            <button
+              type="button"
+              onClick={() => setManualSnapshotBanner(null)}
+              className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+        {activeTab === 'OPTION_CHAIN' && (
+          <OptionChainTable
+            symbol={symbol}
+            selectedExpiryId={selectedExpiryId}
+            chain={chain}
+            atmStrike={atmStrike}
+            spot={spot}
+            legs={legs}
+            chainViewMode={chainViewMode}
+            showOIBars={showOIBars}
+            showIVColumn={showIVColumn}
+            perLot={perLot}
+            strikeSearch={strikeSearch}
+            highlightedStrike={highlightedStrike}
+            onAddLeg={handleAddLeg}
+            onInspectStrikeChart={handleInspectStrikeChart}
+            upstoxConnected={upstoxConnected}
+            isConnectingUpstox={isConnectingUpstox}
+            onConnectUpstox={() => void handleConnectUpstox()}
+          />
+        )}
+
+        {activeTab === 'TRADE' && (
+          <div className="space-y-4">
+            {/* Compact Sub-Tool Strip inside Trade Tab */}
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-xs">
+              {(
+                [
+                  ['STRATEGY_BUILDER', 'Strategy Builder'],
+                  ['STRATEGY_WIZARD', 'Strategy Wizard'],
+                  ['EXPIRY_TRADES', 'Expiry Trades'],
+                  ['EASY_OPTIONS', 'Easy Options'],
+                  ['DRAFT_PORTFOLIOS', 'Draft Portfolios'],
+                  ['MINDFUL_TRADING', 'Mindful Trading'],
+                  ['LEARN_STRATEGIES', 'Learn Strategies'],
+                  ['LEARN_TRADING', 'Learn Trading'],
+                  ['VERIFIED_PNL', 'Verified P&L'],
+                ] as const
+              ).map(([toolKey, label]) => {
+                const active = tradeSubTool === toolKey;
+                return (
+                  <button
+                    key={toolKey}
+                    type="button"
+                    onClick={() => setTradeSubTool(toolKey)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {tradeSubTool === 'STRATEGY_BUILDER' && (
+              <>
+                <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
+                  <div className="xl:col-span-5">
+                    <StrategyBuilder
+                      symbol={symbol}
+                      legs={legs}
+                      chain={chain}
+                      expiries={expiries}
+                      metrics={strategyMetrics}
+                      spot={spot}
+                      onApplyPreset={handleApplyPreset}
+                      onAddCustomLeg={handleAddCustomLeg}
+                      onUpdateLeg={handleUpdateLeg}
+                      onRemoveLeg={handleRemoveLeg}
+                      onClearLegs={() => setLegs([])}
+                    />
+                  </div>
+                  <div className="xl:col-span-7">
+                    <PayoffChart
+                      legs={legs}
+                      chain={chain}
+                      expiries={expiries}
+                      spot={spot}
+                      expiry={selectedExpiry}
+                      metrics={strategyMetrics}
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-white shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                    <div className="text-xs">
+                      <span className="font-semibold text-slate-800">
+                        Option Chain Quick Picker
+                      </span>
+                      <span className="ml-2 text-slate-500">
+                        Click B or S on any strike to add legs directly to your strategy
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowChainInTrade((prev) => !prev)}
+                      className="rounded-md border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      {showChainInTrade ? 'Hide Option Chain' : 'Show Option Chain'}
+                    </button>
+                  </div>
+                  {showChainInTrade && (
+                    <div className="border-t border-slate-200">
+                      <OptionChainTable
+                        symbol={symbol}
+                        selectedExpiryId={selectedExpiryId}
+                        chain={chain}
+                        atmStrike={atmStrike}
+                        spot={spot}
+                        legs={legs}
+                        chainViewMode={chainViewMode}
+                        showOIBars={showOIBars}
+                        showIVColumn={showIVColumn}
+                        perLot={perLot}
+                        strikeSearch={strikeSearch}
+                        onAddLeg={handleAddLeg}
+                        onInspectStrikeChart={handleInspectStrikeChart}
+                        upstoxConnected={upstoxConnected}
+                        isConnectingUpstox={isConnectingUpstox}
+                        onConnectUpstox={() => void handleConnectUpstox()}
+                      />
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {tradeSubTool === 'STRATEGY_WIZARD' && (
+              <StrategyWizardView
+                symbol={symbol}
+                spot={spot}
+                chain={chain}
+                expiries={expiries}
+                selectedExpiryId={selectedExpiryId}
+                onLoadStrategy={handleLoadStrategyIntoBuilder}
+                onSaveDraft={handleSaveDraft}
+              />
+            )}
+
+            {tradeSubTool === 'EXPIRY_TRADES' && (
+              <ExpiryTradesView
+                symbol={symbol}
+                spot={spot}
+                maxPain={maxPain}
+                chain={chain}
+                expiries={expiries}
+                selectedExpiryId={selectedExpiryId}
+                onLoadStrategy={handleLoadStrategyIntoBuilder}
+                onSaveDraft={handleSaveDraft}
+              />
+            )}
+
+            {tradeSubTool === 'EASY_OPTIONS' && (
+              <EasyOptionsView
+                symbol={symbol}
+                spot={spot}
+                chain={chain}
+                expiries={expiries}
+                selectedExpiryId={selectedExpiryId}
+                onLoadStrategy={handleLoadStrategyIntoBuilder}
+                onSaveDraft={handleSaveDraft}
+              />
+            )}
+
+            {tradeSubTool === 'DRAFT_PORTFOLIOS' && (
+              <DraftPortfoliosView
+                symbol={symbol}
+                spot={spot}
+                chain={chain}
+                expiries={expiries}
+                selectedExpiry={selectedExpiry}
+                currentLegs={legs}
+                drafts={draftPortfolios}
+                onSaveCurrentAsDraft={(name) => handleSaveDraft(name, legs)}
+                onCreateSampleDraft={handleCreateSampleDraft}
+                onLoadDraft={handleLoadStrategyIntoBuilder}
+                onDeleteDraft={(id) =>
+                  setDraftPortfolios((prev) => prev.filter((d) => d.id !== id))
+                }
+              />
+            )}
+
+            {tradeSubTool === 'MINDFUL_TRADING' && (
+              <MindfulTradingView
+                ordersCount={orders.length}
+                metrics={strategyMetrics}
+                hasActiveLegs={activeLegsCount > 0}
+              />
+            )}
+
+            {(tradeSubTool === 'LEARN_STRATEGIES' ||
+              tradeSubTool === 'LEARN_TRADING') && (
+              <LearnOptionsView
+                mode={tradeSubTool === 'LEARN_STRATEGIES' ? 'STRATEGIES' : 'TRADING'}
+                onTryPreset={(preset) => {
+                  handleApplyPreset(preset);
+                  setTradeSubTool('STRATEGY_BUILDER');
+                }}
+              />
+            )}
+
+            {tradeSubTool === 'VERIFIED_PNL' && (
+              <VerifiedPnlView
+                symbol={symbol}
+                chain={chain}
+                legs={legs}
+                orders={orders}
+              />
+            )}
+          </div>
+        )}
+
+        {activeTab === 'ANALYSE' && (
+          <div className="space-y-4">
+            {/* Compact Sub-Tool Strip inside Analyse Tab */}
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-xs">
+              {(
+                [
+                  ['OPEN_INTEREST', 'Open Interest'],
+                  ['MULTI_STRIKE_OI', 'Multi Strike OI'],
+                  ['FII_DII_DATA', 'FII DII Data'],
+                  ['LIVE_OPTIONS_CHARTS', 'Live Options Charts'],
+                  ['MULTI_STRADDLE_STRANGLE', 'Straddle–Strangle'],
+                  ['STOCK_DATA', 'Stock Data'],
+                  ['SCREENER', 'Scanner'],
+                  ['TECHNICAL_SIGNALS', 'Technical Signals'],
+                  ['MARKET_ANALYSIS', 'Market Analysis'],
+                  ['IV_CHART', 'IV Chart'],
+                  ['STOCK_MARKET_CALENDAR', 'Calendar'],
+                  ['HEATMAP', 'Heatmap'],
+                ] as const
+              ).map(([toolKey, label]) => {
+                const active = analyseSubTool === toolKey;
+                return (
+                  <button
+                    key={toolKey}
+                    type="button"
+                    onClick={() => setAnalyseSubTool(toolKey)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {analyseSubTool === 'OPEN_INTEREST' && (
+              <OpenInterestView
+                symbol={symbol}
+                spot={spot}
+                pcr={pcr}
+                maxPain={maxPain}
+                chain={chain}
+              />
+            )}
+
+            {analyseSubTool === 'MULTI_STRIKE_OI' && (
+              <MultiStrikeOIView symbol={symbol} spot={spot} chain={chain} />
+            )}
+
+            {analyseSubTool === 'FII_DII_DATA' && <FiiDiiDataView />}
+
+            {analyseSubTool === 'LIVE_OPTIONS_CHARTS' && (
+              <ErrorBoundary title="Candlestick Chart Error">
+                <LiveCandlestickChart
+                  symbol={symbol}
+                  instruments={fnoInstruments}
+                  onChangeSymbol={handleChangeSymbol}
+                  spot={spot}
+                  prevClose={prevClose}
+                  futPrice={futPrice}
+                  chain={chain}
+                  expiries={expiries}
+                  selectedExpiryId={selectedExpiryId}
+                  onSelectExpiry={handleSelectExpiry}
+                  feedMode={feedMode}
+                  feedConfig={feedConfig}
+                  liveStatus={liveStatus}
+                  chartTarget={candleChartTarget}
+                  onAddLeg={(side, type, strike, ltp) => {
+                    handleAddLeg(side, type, strike, ltp);
+                    setIsBasketOpen(true);
+                  }}
+                />
+              </ErrorBoundary>
+            )}
+
+            {analyseSubTool === 'MULTI_STRADDLE_STRANGLE' && (
+              <MultiStraddleStrangleView symbol={symbol} spot={spot} chain={chain} />
+            )}
+
+            {analyseSubTool === 'STOCK_DATA' && (
+              <StockDataView
+                onOpenIndexChain={(sym) => {
+                  handleChangeSymbol(sym);
+                  setActiveTab('OPTION_CHAIN');
+                }}
+              />
+            )}
+
+            {analyseSubTool === 'SCREENER' && (
+              <CustomScannerView
+                instruments={fnoInstruments}
+                feedMode={feedMode}
+                feedConfig={feedConfig}
+                onOpenSymbolChart={(sym, scannerCtx) => {
+                  if (sym !== symbol) {
+                    handleChangeSymbol(sym);
+                  }
+                  setCandleChartTarget({
+                    mode: 'SPOT',
+                    timeframe: scannerCtx?.timeframe,
+                    scannerIndicators: scannerCtx?.indicators,
+                    nonce: Date.now(),
+                  });
+                  setIsFloatingChartOpen(true);
+                  setIsFloatingChartMinimized(false);
+                  if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
+                }}
+              />
+            )}
+
+            {analyseSubTool === 'TECHNICAL_SIGNALS' && (
+              <TechnicalSignalsView symbol={symbol} spot={spot} pcr={pcr} />
+            )}
+
+            {analyseSubTool === 'MARKET_ANALYSIS' && (
+              <MarketAnalysisView
+                symbol={symbol}
+                spot={spot}
+                indiaVix={indiaVix}
+                pcr={pcr}
+                maxPain={maxPain}
+              />
+            )}
+
+            {analyseSubTool === 'IV_CHART' && (
+              <IVChartView
+                symbol={symbol}
+                spot={spot}
+                indiaVix={indiaVix}
+                ivp={ivp}
+                chain={chain}
+              />
+            )}
+
+            {analyseSubTool === 'STOCK_MARKET_CALENDAR' && (
+              <StockMarketCalendarView expiries={expiries} />
+            )}
+
+            {analyseSubTool === 'HEATMAP' && (
+              <HeatmapView
+                onOpenIndexChain={(sym) => {
+                  handleChangeSymbol(sym);
+                  setActiveTab('OPTION_CHAIN');
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {activeTab === 'WATCHLIST' && (
+          <WatchlistView
+            onSelectSymbol={(sym) => {
+              handleChangeSymbol(sym);
+              setActiveTab('OPTION_CHAIN');
+            }}
+          />
+        )}
+
+        {activeTab === 'POSITIONS' && (
+          <PositionsView
+            legs={legs}
+            chain={chain}
+            onGoAnalyse={() => {
+              setTradeSubTool('STRATEGY_BUILDER');
+              setActiveTab('TRADE');
+            }}
+          />
+        )}
+
+        {activeTab === 'ORDERS' && (
+          <OrdersView orders={orders} onClearOrders={() => setOrders([])} />
+        )}
+        </ErrorBoundary>
+      </main>
+
+      <FooterBar
+        chainViewMode={chainViewMode}
+        onChangeChainViewMode={(mode) => {
+          setChainViewMode(mode);
+          if (activeTab !== 'OPTION_CHAIN' && activeTab !== 'TRADE') {
+            setActiveTab('OPTION_CHAIN');
+          }
+        }}
+        showOIBars={showOIBars}
+        onToggleOIBars={() => setShowOIBars((prev) => !prev)}
+        showIVColumn={showIVColumn}
+        onToggleIVColumn={() => setShowIVColumn((prev) => !prev)}
+        isLiveChartsActive={
+          isFloatingChartOpen ||
+          (activeTab === 'ANALYSE' && analyseSubTool === 'LIVE_OPTIONS_CHARTS')
+        }
+        onOpenLiveCharts={() => {
+          setCandleChartTarget({
+            mode: 'SPOT',
+            nonce: Date.now(),
+          });
+          setIsFloatingChartOpen(true);
+          setIsFloatingChartMinimized(false);
+          if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
+        }}
+        onOpenSettings={() => setIsFeedModalOpen(true)}
+      />
+
+      {activeTab !== 'TRADE' &&
+        (activeTab !== 'ANALYSE' || analyseSubTool === 'LIVE_OPTIONS_CHARTS') &&
+        (legs.length > 0 || isBasketOpen) && (
+          <BasketDrawer
+            symbol={symbol}
+            legs={legs}
+            chain={chain}
+            expiries={expiries}
+            metrics={strategyMetrics}
+            isOpen={isBasketOpen}
+            onToggleOpen={() => setIsBasketOpen((prev) => !prev)}
+            onUpdateLeg={handleUpdateLeg}
+            onRemoveLeg={handleRemoveLeg}
+            onClearLegs={() => {
+              setLegs([]);
+              setIsBasketOpen(false);
+            }}
+            onAnalyse={() => {
+              setIsBasketOpen(false);
+              setTradeSubTool('STRATEGY_BUILDER');
+              setActiveTab('TRADE');
+            }}
+            onExecutePaperTrade={handleExecutePaperTrade}
+            onGoOrders={() => {
+              setIsBasketOpen(false);
+              setActiveTab('ORDERS');
+            }}
+          />
+        )}
+
+      <FloatingChartWindow
+        isOpen={isFloatingChartOpen}
+        isMinimized={isFloatingChartMinimized}
+        isMaximized={isFloatingChartMaximized}
+        alwaysFullscreen={alwaysChartFullscreen}
+        onToggleAlwaysFullscreen={(next) => {
+          setAlwaysChartFullscreen(next);
+          setIsFloatingChartMaximized(next);
+          try {
+            window.localStorage.setItem(
+              'option_chalisa_chart_fullscreen',
+              next ? '1' : '0'
+            );
+          } catch {
+            // ignore storage errors
+          }
+        }}
+        onOpenSettings={() => setIsFeedModalOpen(true)}
+        onMinimize={() => {
+          setIsFloatingChartMinimized(true);
+          setIsFloatingChartMaximized(false);
+        }}
+        onRestore={() => setIsFloatingChartMinimized(false)}
+        onToggleMaximize={() => {
+          setIsFloatingChartMinimized(false);
+          setIsFloatingChartMaximized((prev) => !prev);
+        }}
+        onClose={() => {
+          setIsFloatingChartOpen(false);
+          setIsFloatingChartMinimized(false);
+          setIsFloatingChartMaximized(false);
+        }}
+        symbol={symbol}
+        instruments={fnoInstruments}
+        onChangeSymbol={handleChangeSymbol}
+        spot={spot}
+        prevClose={prevClose}
+        futPrice={futPrice}
+        chain={chain}
+        expiries={expiries}
+        selectedExpiryId={selectedExpiryId}
+        onSelectExpiry={handleSelectExpiry}
+        feedMode={feedMode}
+        feedConfig={feedConfig}
+        liveStatus={liveStatus}
+        chartTarget={candleChartTarget}
+        onAddLeg={(side, type, strike, ltp) => {
+          handleAddLeg(side, type, strike, ltp);
+          setIsBasketOpen(true);
+        }}
+      />
+
+      <FeedConfigModal
+        isOpen={isFeedModalOpen}
+        onClose={() => setIsFeedModalOpen(false)}
+        config={feedConfig}
+        feedMode={feedMode}
+        isSimRunning={isSimRunning}
+        onToggleSimRunning={() => setIsSimRunning((prev) => !prev)}
+        liveStatus={liveStatus}
+        liveError={liveError}
+        onConnectLive={(nextCfg) => {
+          liveOiBaselineRef.current.clear();
+          userForcedMockRef.current = false;
+          setManualSnapshotBanner(null);
+          setFeedConfig(nextCfg);
+          feedConfigRef.current = nextCfg;
+          setFeedMode('LIVE');
+          connectWebSocket(nextCfg, false);
+          const seq = ++syncSeqRef.current;
+          void syncSymbolFromBackend(symbolRef.current, nextCfg, seq);
+        }}
+        onDisconnectLive={() => {
+          liveOiBaselineRef.current.clear();
+          userForcedMockRef.current = true;
+          closeSocket();
+          setFeedMode('MOCK');
+          setLiveStatus('MOCK');
+          setLiveError(null);
+        }}
+        onApplyManualSnapshot={handleApplyManualSnapshot}
+      />
+
+      <OiAlertToast
+        toasts={oiToasts}
+        onInspectAlert={handleInspectOiAlert}
+        onDismissToast={dismissOiToast}
+      />
+
+      <OiAlertsDrawer
+        isOpen={isOiDrawerOpen}
+        onClose={() => setIsOiDrawerOpen(false)}
+        alerts={oiAlerts}
+        config={oiAlertConfig}
+        onUpdateConfig={updateOiAlertConfig}
+        onInspectAlert={handleInspectOiAlert}
+        onMarkAllRead={() =>
+          setOiAlerts((prev) => prev.map((a) => (a.read ? a : { ...a, read: true })))
+        }
+        onClearAlerts={() => {
+          setOiAlerts([]);
+          setOiToasts([]);
+          oiExternalIdsRef.current.clear();
+        }}
+        onTestSound={playOiDropChime}
+        onSimulateDropAlert={handleSimulateDropAlert}
+        wsConnected={oiWsConnected}
+        isMarketOpen={nseMarketStatus.isMarketOpen}
+        istTimeLabel={nseMarketStatus.istTimeLabel}
+        isLiveFeedActive={isLiveFeedActive}
+        feedMode={feedMode}
+        oiWsUrl={deriveOiAlertsWsUrl(feedConfig.wsUrl || feedConfig.restUrl)}
+        upstoxConnected={upstoxConnected}
+        isConnectingUpstox={isConnectingUpstox}
+        onConnectUpstox={() => void handleConnectUpstox()}
+      />
+    </div>
+  );
+}

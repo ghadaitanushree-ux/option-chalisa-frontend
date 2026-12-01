@@ -1,0 +1,6 @@
+{
+  "name": "NiftyEdge — NIFTY 50 Options Analytics",
+  "description": "Dark-mode NSE NIFTY 50 options trading analytics terminal featuring a live option chain, strategy builder, and interactive Black-Scholes payoff visualizer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
