@@ -144,9 +144,9 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
     setSymbolQuery('');
   };
 
+  const pointDiff = prevClose > 0 ? spot - prevClose : 0;
   const changePct = prevClose > 0 ? ((spot - prevClose) / prevClose) * 100 : 0;
-  const isPositive = changePct >= 0;
-
+  const isPositive = pointDiff >= 0;
   const safePcr =
     Number.isFinite(pcr) && pcr >= 0 && pcr <= 25 ? pcr : 0;
 
@@ -203,9 +203,8 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
               <Search className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
               <span>{symbol}</span>
               <ChevronDown
-                className={`h-3.5 w-3.5 text-slate-500 transition-transform ${
-                  symbolMenuOpen ? 'rotate-180' : ''
-                }`}
+                className={`h-3.5 w-3.5 text-slate-500 transition-transform ${symbolMenuOpen ? 'rotate-180' : ''
+                  }`}
               />
             </button>
 
@@ -213,23 +212,23 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
               {spot.toFixed(2)}
             </span>
             <span
-              className={`ml-1.5 font-mono text-xs font-semibold ${
-                isPositive ? 'text-emerald-600' : 'text-rose-600'
-              }`}
+              className={`ml-1.5 font-mono text-xs font-semibold ${isPositive ? 'text-emerald-600' : 'text-rose-600'
+                }`}
             >
               {isPositive ? '+' : ''}
-              {changePct.toFixed(2)}%
+              {pointDiff.toFixed(2)} pts ({isPositive ? '+' : ''}
+              {changePct.toFixed(2)}%)
+
             </span>
 
             <button
               type="button"
               onClick={onOpenSpotChart}
               title={`Open ${symbol} Spot Candlestick Chart`}
-              className={`ml-2 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeChartMode === 'SPOT'
-                  ? 'border-blue-500 bg-blue-50 text-blue-700'
-                  : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:text-blue-600'
-              }`}
+              className={`ml-2 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${activeChartMode === 'SPOT'
+                ? 'border-blue-500 bg-blue-50 text-blue-700'
+                : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:text-blue-600'
+                }`}
             >
               <CandlestickChart className="h-3 w-3" aria-hidden="true" />
               <span>Chart</span>
@@ -305,11 +304,10 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
                         key={catKey}
                         type="button"
                         onClick={() => setCategoryFilter(catKey)}
-                        className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
-                          categoryFilter === catKey
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
-                        }`}
+                        className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${categoryFilter === catKey
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                          }`}
                       >
                         {label}
                       </button>
@@ -340,11 +338,10 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
                           role="option"
                           aria-selected={active}
                           onClick={() => handleSelectInstrument(inst.symbol)}
-                          className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
-                            active
-                              ? 'bg-blue-50/90'
-                              : 'hover:bg-slate-50'
-                          }`}
+                          className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${active
+                            ? 'bg-blue-50/90'
+                            : 'hover:bg-slate-50'
+                            }`}
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
@@ -352,11 +349,10 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
                                 {inst.symbol}
                               </span>
                               <span
-                                className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
-                                  inst.category === 'INDEX'
-                                    ? 'bg-blue-100 text-blue-700'
-                                    : 'bg-slate-100 text-slate-600'
-                                }`}
+                                className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${inst.category === 'INDEX'
+                                  ? 'bg-blue-100 text-blue-700'
+                                  : 'bg-slate-100 text-slate-600'
+                                  }`}
                               >
                                 {inst.category === 'INDEX' ? 'IDX' : 'F&O'}
                               </span>
@@ -501,11 +497,10 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
               type="button"
               onClick={onOpenFutChart}
               title={`Open ${symbol} Futures Candlestick Chart`}
-              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeChartMode === 'FUT'
-                  ? 'border-blue-500 bg-blue-50 text-blue-700'
-                  : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:text-blue-600'
-              }`}
+              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${activeChartMode === 'FUT'
+                ? 'border-blue-500 bg-blue-50 text-blue-700'
+                : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:text-blue-600'
+                }`}
             >
               <CandlestickChart className="h-3 w-3" aria-hidden="true" />
               <span>Chart</span>
@@ -553,16 +548,14 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
               aria-checked={perLot}
               aria-label="Toggle Per Lot OI display"
               onClick={onTogglePerLot}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
-                perLot
-                  ? 'border-blue-600 bg-blue-600'
-                  : 'border-slate-300 bg-slate-200'
-              }`}
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${perLot
+                ? 'border-blue-600 bg-blue-600'
+                : 'border-slate-300 bg-slate-200'
+                }`}
             >
               <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                  perLot ? 'translate-x-4' : 'translate-x-0.5'
-                }`}
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${perLot ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
               />
             </button>
           </div>
@@ -579,22 +572,20 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeFeedMode('MOCK')}
-                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  feedMode === 'MOCK'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${feedMode === 'MOCK'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 Mock Sim
               </button>
               <button
                 type="button"
                 onClick={() => onChangeFeedMode('LIVE')}
-                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  feedMode === 'LIVE'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${feedMode === 'LIVE'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 Live Feed
               </button>
