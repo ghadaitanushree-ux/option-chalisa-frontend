@@ -43,6 +43,13 @@ interface MarketStripProps {
   onOpenFutChart?: () => void;
 }
 
+type InstrumentWithOptionalSegment = FnoInstrument & { segment?: string };
+
+function getInstrumentSegment(inst: InstrumentWithOptionalSegment): 'INDEX' | 'STOCK' {
+  const raw = String(inst?.category ?? inst?.segment ?? '').toUpperCase();
+  return raw.includes('INDEX') || raw.includes('IDX') ? 'INDEX' : 'STOCK';
+}
+
 export const MarketStrip: React.FC<MarketStripProps> = ({
   symbol,
   instruments,
@@ -88,24 +95,27 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
       : 0;
   const isPositive = pointDiff >= 0;
 
-  const instrumentList = useMemo(
+  const instrumentList = useMemo<InstrumentWithOptionalSegment[]>(
     () => (instruments && instruments.length > 0 ? instruments : [getBuiltinInstrument(symbol)]),
     [instruments, symbol]
   );
 
-  const activeInstrument = useMemo(
+  const activeInstrument = useMemo<InstrumentWithOptionalSegment>(
     () =>
-      instrumentList.find((inst) => inst.symbol === symbol) ||
-      getBuiltinInstrument(symbol),
+      instrumentList.find(
+        (inst) => String(inst?.symbol ?? '').toUpperCase() === String(symbol ?? '').toUpperCase()
+      ) || getBuiltinInstrument(symbol),
     [instrumentList, symbol]
   );
 
+  const activeSegment = getInstrumentSegment(activeInstrument);
+
   const indexCount = useMemo(
-    () => instrumentList.filter((i) => i.segment === 'INDEX').length,
+    () => instrumentList.filter((i) => getInstrumentSegment(i) === 'INDEX').length,
     [instrumentList]
   );
   const stockCount = useMemo(
-    () => instrumentList.filter((i) => i.segment === 'STOCK').length,
+    () => instrumentList.filter((i) => getInstrumentSegment(i) === 'STOCK').length,
     [instrumentList]
   );
 
@@ -139,14 +149,14 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
   }, [dropdownOpen]);
 
   const filteredInstruments = useMemo(() => {
-    const q = symbolQuery.trim().toLowerCase();
+    const q = String(symbolQuery ?? '').trim().toLowerCase();
     return instrumentList.filter((inst) => {
-      if (segmentFilter !== 'ALL' && inst.segment !== segmentFilter) return false;
+      const seg = getInstrumentSegment(inst);
+      if (segmentFilter !== 'ALL' && seg !== segmentFilter) return false;
       if (!q) return true;
-      return (
-        inst.symbol.toLowerCase().includes(q) ||
-        inst.name.toLowerCase().includes(q)
-      );
+      const symStr = String(inst?.symbol ?? '').toLowerCase();
+      const nameStr = String(inst?.name ?? '').toLowerCase();
+      return symStr.includes(q) || nameStr.includes(q);
     });
   }, [instrumentList, segmentFilter, symbolQuery]);
 
@@ -206,16 +216,16 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
               className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-slate-50/80 px-3 py-1.5 text-left transition-colors hover:border-slate-400 hover:bg-slate-100"
             >
               <span className="font-mono text-sm font-bold text-slate-900">
-                {activeInstrument.symbol}
+                {String(activeInstrument.symbol ?? symbol)}
               </span>
               <span
                 className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                  activeInstrument.segment === 'INDEX'
+                  activeSegment === 'INDEX'
                     ? 'bg-blue-100 text-blue-700'
                     : 'bg-slate-200/80 text-slate-700'
                 }`}
               >
-                {activeInstrument.segment}
+                {activeSegment}
               </span>
               <ChevronDown
                 className={`h-4 w-4 text-slate-500 transition-transform ${
@@ -242,7 +252,7 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
                       ref={searchInputRef}
                       type="text"
                       value={symbolQuery}
-                      onChange={(e) => setSymbolQuery(e.target.value)}
+                      onChange={(e) => setSymbolQuery(String(e.target.value ?? ''))}
                       placeholder="Search symbol or name (e.g. RELIANCE, INFY)..."
                       className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
                     />
@@ -294,15 +304,17 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
                     </div>
                   ) : (
                     filteredInstruments.map((inst) => {
-                      const isSelected = inst.symbol === symbol;
+                      const instSym = String(inst?.symbol ?? '');
+                      const instSeg = getInstrumentSegment(inst);
+                      const isSelected = instSym === symbol;
                       return (
                         <button
-                          key={inst.symbol}
+                          key={instSym}
                           type="button"
                           role="option"
                           aria-selected={isSelected}
                           onClick={() => {
-                            onChangeSymbol(inst.symbol);
+                            onChangeSymbol(instSym);
                             setDropdownOpen(false);
                           }}
                           className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
@@ -314,25 +326,25 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
                           <div className="min-w-0 pr-2">
                             <div className="flex items-center gap-1.5">
                               <span className="font-mono font-bold text-slate-900">
-                                {inst.symbol}
+                                {instSym}
                               </span>
                               <span
                                 className={`rounded px-1 py-0.2 text-[9px] font-bold uppercase ${
-                                  inst.segment === 'INDEX'
+                                  instSeg === 'INDEX'
                                     ? 'bg-blue-100 text-blue-700'
                                     : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
-                                {inst.segment}
+                                {instSeg}
                               </span>
                             </div>
                             <div className="truncate text-[11px] text-slate-500">
-                              {inst.name} · Lot {inst.lotSize}
+                              {String(inst?.name ?? instSym)} · Lot {inst?.lotSize ?? '-'}
                             </div>
                           </div>
                           <div className="text-right font-mono shrink-0">
                             <div className="font-semibold text-slate-800">
-                              {formatPrice(inst.spot)}
+                              {formatPrice(inst?.spot ?? 0)}
                             </div>
                           </div>
                         </button>
@@ -354,7 +366,7 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
           {/* Spot Price + Point Change + Percentage Change */}
           <div className="flex flex-wrap items-baseline gap-2">
             <span className="font-mono text-base font-bold text-slate-900">
-              {formatPrice(spot)}
+              {formatPrice(safeSpot)}
             </span>
             <span
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-xs font-semibold ${
@@ -400,13 +412,13 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
             <div className="relative">
               <select
                 id="expiry-select"
-                value={selectedExpiryId}
-                onChange={(e) => onSelectExpiry(e.target.value)}
+                value={String(selectedExpiryId ?? '')}
+                onChange={(e) => onSelectExpiry(String(e.target.value ?? ''))}
                 className="h-8 appearance-none rounded-md border border-slate-300 bg-white pl-2.5 pr-7 text-xs font-semibold text-slate-800 shadow-2xs transition-colors hover:border-slate-400 focus:border-blue-500 focus:outline-none"
               >
-                {expiries.map((exp) => (
-                  <option key={exp.id} value={exp.id}>
-                    {exp.label}
+                {(expiries ?? []).map((exp) => (
+                  <option key={String(exp?.id ?? '')} value={String(exp?.id ?? '')}>
+                    {String(exp?.label ?? exp?.id ?? '')}
                   </option>
                 ))}
               </select>
@@ -443,23 +455,23 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
             <span className="text-slate-300">|</span>
             <div>
               <span className="font-sans text-[11px] text-slate-500">INDIAVIX </span>
-              <span className="font-semibold text-slate-800">{indiaVix.toFixed(2)}</span>
+              <span className="font-semibold text-slate-800">{(Number(indiaVix) || 0).toFixed(2)}</span>
             </div>
             <span className="text-slate-300">|</span>
             <div>
               <span className="font-sans text-[11px] text-slate-500">IVP </span>
-              <span className="font-semibold text-slate-800">{ivp}</span>
+              <span className="font-semibold text-slate-800">{Number(ivp) || 0}</span>
             </div>
             <span className="text-slate-300">|</span>
             <div>
               <span className="font-sans text-[11px] text-slate-500">PCR </span>
-              <span className="font-semibold text-slate-800">{pcr.toFixed(2)}</span>
+              <span className="font-semibold text-slate-800">{(Number(pcr) || 0).toFixed(2)}</span>
             </div>
             <span className="text-slate-300">|</span>
             <div>
               <span className="font-sans text-[11px] text-slate-500">Max Pain </span>
               <span className="font-semibold text-slate-800">
-                {maxPain.toLocaleString('en-IN')}
+                {(Number(maxPain) || 0).toLocaleString('en-IN')}
               </span>
             </div>
           </div>
@@ -472,8 +484,8 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
             />
             <input
               type="text"
-              value={strikeSearch}
-              onChange={(e) => onChangeStrikeSearch(e.target.value)}
+              value={String(strikeSearch ?? '')}
+              onChange={(e) => onChangeStrikeSearch(String(e.target.value ?? ''))}
               placeholder="Filter strike..."
               aria-label="Filter strike"
               className="h-8 w-28 rounded-md border border-slate-300 bg-white pl-7 pr-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
