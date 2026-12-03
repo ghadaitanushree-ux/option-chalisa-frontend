@@ -522,7 +522,7 @@ export default function App() {
         const safePrevClose =
           nextSpot > 0 &&
             candidatePrevClose > 0 &&
-            Math.abs(nextSpot - candidatePrevClose) / candidatePrevClose <= 0.25
+            Math.abs(nextSpot - candidatePrevClose) / candidatePrevClose <= 0.80
             ? candidatePrevClose
             : nextSpot;
         return {
