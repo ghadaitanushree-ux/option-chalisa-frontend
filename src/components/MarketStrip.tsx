@@ -76,10 +76,15 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const pointDiff = Number((spot - prevClose).toFixed(2));
+  const safeSpot = Number(spot) || 0;
+  const safePrevClose = Number(prevClose) || 0;
+  const pointDiff =
+    safeSpot > 0 && safePrevClose > 0
+      ? Number((safeSpot - safePrevClose).toFixed(2))
+      : 0;
   const pctDiff =
-    prevClose > 0
-      ? Number((((spot - prevClose) / prevClose) * 100).toFixed(2))
+    safePrevClose > 0 && safeSpot > 0
+      ? Number((((safeSpot - safePrevClose) / safePrevClose) * 100).toFixed(2))
       : 0;
   const isPositive = pointDiff >= 0;
 
