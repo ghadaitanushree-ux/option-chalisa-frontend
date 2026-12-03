@@ -1,23 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
+  CandlestickChart,
   ChevronDown,
-  LineChart,
-  Radio,
+  Info,
   Search,
-  Settings,
-  SlidersHorizontal,
-  Wifi,
-  WifiOff,
   X,
 } from 'lucide-react';
-import { ExpiryOption, FeedMode, LiveConnectionStatus } from '../types/options';
-import { FnoInstrument, getBuiltinInstrument } from '../data/fnoInstruments';
-import { formatPrice } from '../utils/strategyMath';
+import {
+  ExpiryOption,
+  FeedMode,
+  LiveConnectionStatus,
+} from '../types/options';
+import { formatNiftyPrice } from '../utils/formatters';
+import { getLotSize } from '../utils/strategyMath';
+import { FnoInstrument } from '../data/fnoInstruments';
 
 interface MarketStripProps {
   symbol: string;
-  instruments?: FnoInstrument[];
+  instruments: FnoInstrument[];
   backendInstrumentsSynced?: boolean;
   onChangeSymbol: (symbol: string) => void;
   spot: number;
@@ -29,7 +29,7 @@ interface MarketStripProps {
   maxPain: number;
   expiries: ExpiryOption[];
   selectedExpiryId: string;
-  onSelectExpiry: (expiryId: string) => void;
+  onSelectExpiry: (id: string) => void;
   perLot: boolean;
   onTogglePerLot: () => void;
   strikeSearch: string;
@@ -39,16 +39,11 @@ interface MarketStripProps {
   liveStatus: LiveConnectionStatus;
   onOpenFeedSettings: () => void;
   activeChartMode?: 'SPOT' | 'FUT' | 'OPTION' | null;
-  onOpenSpotChart?: () => void;
-  onOpenFutChart?: () => void;
+  onOpenSpotChart: () => void;
+  onOpenFutChart: () => void;
 }
 
-type InstrumentWithOptionalSegment = FnoInstrument & { segment?: string };
-
-function getInstrumentSegment(inst: InstrumentWithOptionalSegment): 'INDEX' | 'STOCK' {
-  const raw = String(inst?.category ?? inst?.segment ?? '').toUpperCase();
-  return raw.includes('INDEX') || raw.includes('IDX') ? 'INDEX' : 'STOCK';
-}
+type CategoryFilter = 'ALL' | 'INDEX' | 'STOCK';
 
 export const MarketStrip: React.FC<MarketStripProps> = ({
   symbol,
@@ -77,274 +72,321 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
   onOpenSpotChart,
   onOpenFutChart,
 }) => {
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [segmentFilter, setSegmentFilter] = useState<'ALL' | 'INDEX' | 'STOCK'>('ALL');
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [symbolMenuOpen, setSymbolMenuOpen] = useState(false);
   const [symbolQuery, setSymbolQuery] = useState('');
-  const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL');
+
+  const pickerContainerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const safeSpot = Number(spot) || 0;
-  const safePrevClose = Number(prevClose) || 0;
-  const pointDiff =
-    safeSpot > 0 && safePrevClose > 0
-      ? Number((safeSpot - safePrevClose).toFixed(2))
-      : 0;
-  const pctDiff =
-    safePrevClose > 0 && safeSpot > 0
-      ? Number((((safeSpot - safePrevClose) / safePrevClose) * 100).toFixed(2))
-      : 0;
-  const isPositive = pointDiff >= 0;
-
-  const instrumentList = useMemo<InstrumentWithOptionalSegment[]>(
-    () => (instruments && instruments.length > 0 ? instruments : [getBuiltinInstrument(symbol)]),
-    [instruments, symbol]
-  );
-
-  const activeInstrument = useMemo<InstrumentWithOptionalSegment>(
-    () =>
-      instrumentList.find(
-        (inst) => String(inst?.symbol ?? '').toUpperCase() === String(symbol ?? '').toUpperCase()
-      ) || getBuiltinInstrument(symbol),
-    [instrumentList, symbol]
-  );
-
-  const activeSegment = getInstrumentSegment(activeInstrument);
-
-  const indexCount = useMemo(
-    () => instrumentList.filter((i) => getInstrumentSegment(i) === 'INDEX').length,
-    [instrumentList]
-  );
-  const stockCount = useMemo(
-    () => instrumentList.filter((i) => getInstrumentSegment(i) === 'STOCK').length,
-    [instrumentList]
-  );
-
   useEffect(() => {
-    if (!dropdownOpen) return;
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setDropdownOpen(false);
+    if (!symbolMenuOpen) return;
+    const timer = window.setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 10);
+
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        pickerContainerRef.current &&
+        !pickerContainerRef.current.contains(e.target as Node)
+      ) {
+        setSymbolMenuOpen(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDropdownOpen(false);
+      if (e.key === 'Escape') {
+        setSymbolMenuOpen(false);
+      }
     };
-    window.addEventListener('mousedown', handleOutsideClick);
-    window.addEventListener('keydown', handleEsc);
-    return () => {
-      window.removeEventListener('mousedown', handleOutsideClick);
-      window.removeEventListener('keydown', handleEsc);
-    };
-  }, [dropdownOpen]);
 
-  useEffect(() => {
-    if (dropdownOpen) {
-      const id = window.requestAnimationFrame(() => {
-        searchInputRef.current?.focus();
-      });
-      return () => window.cancelAnimationFrame(id);
-    } else {
-      setSymbolQuery('');
-    }
-  }, [dropdownOpen]);
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [symbolMenuOpen]);
+
+  const activeInstrument = useMemo(
+    () =>
+      instruments.find((inst) => inst.symbol === symbol) || instruments[0],
+    [instruments, symbol]
+  );
+
+  const indicesCount = useMemo(
+    () => instruments.filter((i) => i.category === 'INDEX').length,
+    [instruments]
+  );
+  const stocksCount = useMemo(
+    () => instruments.filter((i) => i.category === 'STOCK').length,
+    [instruments]
+  );
 
   const filteredInstruments = useMemo(() => {
-    const q = String(symbolQuery ?? '').trim().toLowerCase();
-    return instrumentList.filter((inst) => {
-      const seg = getInstrumentSegment(inst);
-      if (segmentFilter !== 'ALL' && seg !== segmentFilter) return false;
+    const q = symbolQuery.trim().toLowerCase();
+    return instruments.filter((inst) => {
+      if (categoryFilter !== 'ALL' && inst.category !== categoryFilter) {
+        return false;
+      }
       if (!q) return true;
-      const symStr = String(inst?.symbol ?? '').toLowerCase();
-      const nameStr = String(inst?.name ?? '').toLowerCase();
-      return symStr.includes(q) || nameStr.includes(q);
+      return (
+        inst.symbol.toLowerCase().includes(q) ||
+        inst.name.toLowerCase().includes(q)
+      );
     });
-  }, [instrumentList, segmentFilter, symbolQuery]);
+  }, [instruments, categoryFilter, symbolQuery]);
 
-  const statusBadge = useMemo(() => {
+  const handleSelectInstrument = (sym: string) => {
+    onChangeSymbol(sym);
+    setSymbolMenuOpen(false);
+    setSymbolQuery('');
+  };
+
+  const changePct = prevClose > 0 ? ((spot - prevClose) / prevClose) * 100 : 0;
+  const isPositive = changePct >= 0;
+
+  const safePcr =
+    Number.isFinite(pcr) && pcr >= 0 && pcr <= 25 ? pcr : 0;
+
+  const badgeConfig = (() => {
     if (feedMode === 'MOCK') {
       return {
-        label: 'Mock Sim',
-        dotClass: 'bg-amber-500',
-        pillClass: 'border-amber-200 bg-amber-50 text-amber-800',
-        icon: <Activity className="h-3 w-3" aria-hidden="true" />,
+        label: 'Mock',
+        dotClass: 'bg-slate-400',
+        containerClass: 'border-slate-200 bg-slate-100 text-slate-700',
       };
     }
     if (liveStatus === 'CONNECTED') {
       return {
         label: 'Live WS',
-        dotClass: 'bg-emerald-500 animate-pulse',
-        pillClass: 'border-emerald-200 bg-emerald-50 text-emerald-800',
-        icon: <Wifi className="h-3 w-3" aria-hidden="true" />,
+        dotClass: 'bg-emerald-500',
+        containerClass: 'border-emerald-200 bg-emerald-50 text-emerald-700',
       };
     }
     if (liveStatus === 'REST_POLLING') {
       return {
         label: 'Live REST',
         dotClass: 'bg-emerald-500',
-        pillClass: 'border-emerald-200 bg-emerald-50 text-emerald-800',
-        icon: <Radio className="h-3 w-3" aria-hidden="true" />,
-      };
-    }
-    if (liveStatus === 'CONNECTING') {
-      return {
-        label: 'Connecting',
-        dotClass: 'bg-blue-500 animate-pulse',
-        pillClass: 'border-blue-200 bg-blue-50 text-blue-800',
-        icon: <Radio className="h-3 w-3" aria-hidden="true" />,
+        containerClass: 'border-emerald-200 bg-emerald-50 text-emerald-700',
       };
     }
     return {
-      label: 'Reconnecting',
-      dotClass: 'bg-amber-500 animate-pulse',
-      pillClass: 'border-amber-200 bg-amber-50 text-amber-800',
-      icon: <WifiOff className="h-3 w-3" aria-hidden="true" />,
+      label: liveStatus === 'CONNECTING' ? 'Connecting' : 'Reconnecting',
+      dotClass: 'bg-amber-500',
+      containerClass: 'border-amber-200 bg-amber-50 text-amber-800',
     };
-  }, [feedMode, liveStatus]);
+  })();
 
   return (
-    <div className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-        {/* Left: Symbol Selector + Spot & Point/Percentage Change + Expiry */}
+    <section
+      aria-label="Market Metrics Bar"
+      className="relative w-full border-b border-slate-200 bg-white"
+    >
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-2.5 sm:px-6">
+        {/* Left Cluster: Searchable F&O Symbol Picker + Spot + Spot Chart + Strike Filter + Info + Expiry */}
         <div className="flex flex-wrap items-center gap-3">
-          {/* Searchable F&O Index & Stock Selector */}
-          <div ref={dropdownRef} className="relative">
+          {/* Ticker Selector & Spot + Spot Chart + Strike Search */}
+          <div
+            ref={pickerContainerRef}
+            className="relative flex items-center rounded-md border border-slate-300 bg-slate-50/70 px-2.5 py-1.5 focus-within:border-blue-500 focus-within:bg-white"
+          >
             <button
               type="button"
-              onClick={() => setDropdownOpen((prev) => !prev)}
               aria-haspopup="listbox"
-              aria-expanded={dropdownOpen}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-slate-50/80 px-3 py-1.5 text-left transition-colors hover:border-slate-400 hover:bg-slate-100"
+              aria-expanded={symbolMenuOpen}
+              aria-label="Select NSE F&O Index or Stock"
+              onClick={() => setSymbolMenuOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-xs font-bold text-slate-900 hover:bg-slate-200/60 focus:outline-none"
             >
-              <span className="font-mono text-sm font-bold text-slate-900">
-                {String(activeInstrument.symbol ?? symbol)}
-              </span>
-              <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                  activeSegment === 'INDEX'
-                    ? 'bg-blue-100 text-blue-700'
-                    : 'bg-slate-200/80 text-slate-700'
-                }`}
-              >
-                {activeSegment}
-              </span>
+              <Search className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+              <span>{symbol}</span>
               <ChevronDown
-                className={`h-4 w-4 text-slate-500 transition-transform ${
-                  dropdownOpen ? 'rotate-180' : ''
+                className={`h-3.5 w-3.5 text-slate-500 transition-transform ${
+                  symbolMenuOpen ? 'rotate-180' : ''
                 }`}
-                aria-hidden="true"
               />
             </button>
 
-            {dropdownOpen && (
-              <div
-                role="listbox"
-                aria-label="Select F&O Index or Stock"
-                className="absolute left-0 z-40 mt-1.5 w-80 max-w-[92vw] rounded-xl border border-slate-200 bg-white shadow-xl"
+            <span className="ml-2 font-mono text-xs font-bold text-slate-900">
+              {spot.toFixed(2)}
+            </span>
+            <span
+              className={`ml-1.5 font-mono text-xs font-semibold ${
+                isPositive ? 'text-emerald-600' : 'text-rose-600'
+              }`}
+            >
+              {isPositive ? '+' : ''}
+              {changePct.toFixed(2)}%
+            </span>
+
+            <button
+              type="button"
+              onClick={onOpenSpotChart}
+              title={`Open ${symbol} Spot Candlestick Chart`}
+              className={`ml-2 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                activeChartMode === 'SPOT'
+                  ? 'border-blue-500 bg-blue-50 text-blue-700'
+                  : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:text-blue-600'
+              }`}
+            >
+              <CandlestickChart className="h-3 w-3" aria-hidden="true" />
+              <span>Chart</span>
+            </button>
+
+            <span aria-hidden="true" className="mx-2 h-4 w-px bg-slate-300" />
+
+            <input
+              type="text"
+              value={strikeSearch}
+              onChange={(e) => onChangeStrikeSearch(e.target.value)}
+              placeholder="Strike..."
+              aria-label="Filter strike price"
+              className="w-16 bg-transparent font-mono text-xs text-slate-700 placeholder:text-slate-400 focus:outline-none"
+            />
+            {strikeSearch && (
+              <button
+                type="button"
+                aria-label="Clear strike filter"
+                onClick={() => onChangeStrikeSearch('')}
+                className="text-slate-400 hover:text-slate-700"
               >
-                {/* Search Input */}
-                <div className="border-b border-slate-100 p-2.5">
-                  <div className="relative">
-                    <Search
-                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-                      aria-hidden="true"
-                    />
+                <X className="h-3 w-3" />
+              </button>
+            )}
+
+            {/* Searchable F&O Indices & Stocks Popover */}
+            {symbolMenuOpen && (
+              <div
+                role="dialog"
+                aria-label="NSE F&O Symbol Selector"
+                className="absolute left-0 top-11 z-50 w-80 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl sm:w-96"
+              >
+                <div className="border-b border-slate-100 p-2.5 space-y-2">
+                  <div className="flex items-center gap-2 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 focus-within:border-blue-500 focus-within:bg-white">
+                    <Search className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                     <input
                       ref={searchInputRef}
                       type="text"
                       value={symbolQuery}
-                      onChange={(e) => setSymbolQuery(String(e.target.value ?? ''))}
-                      placeholder="Search symbol or name (e.g. RELIANCE, INFY)..."
-                      className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
+                      onChange={(e) => setSymbolQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && filteredInstruments.length > 0) {
+                          e.preventDefault();
+                          handleSelectInstrument(filteredInstruments[0].symbol);
+                        }
+                      }}
+                      placeholder="Search NIFTY, BANKNIFTY, RELIANCE, HDFCBANK..."
+                      className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
                     />
                     {symbolQuery && (
                       <button
                         type="button"
-                        onClick={() => setSymbolQuery('')}
                         aria-label="Clear symbol search"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        onClick={() => setSymbolQuery('')}
+                        className="text-slate-400 hover:text-slate-700"
                       >
-                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        <X className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>
 
-                  {/* Segment Filter Pills */}
-                  <div className="mt-2 flex items-center gap-1">
+                  {/* Category Tabs */}
+                  <div className="flex items-center gap-1 text-[11px]">
                     {(
                       [
-                        ['ALL', `All (${instrumentList.length})`],
-                        ['INDEX', `Indices (${indexCount})`],
-                        ['STOCK', `F&O Stocks (${stockCount})`],
+                        ['ALL', `All (${instruments.length})`],
+                        ['INDEX', `Indices (${indicesCount})`],
+                        ['STOCK', `F&O Stocks (${stocksCount})`],
                       ] as const
-                    ).map(([segKey, segLabel]) => {
-                      const active = segmentFilter === segKey;
-                      return (
-                        <button
-                          key={segKey}
-                          type="button"
-                          onClick={() => setSegmentFilter(segKey)}
-                          className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                            active
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
-                        >
-                          {segLabel}
-                        </button>
-                      );
-                    })}
+                    ).map(([catKey, label]) => (
+                      <button
+                        key={catKey}
+                        type="button"
+                        onClick={() => setCategoryFilter(catKey)}
+                        className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                          categoryFilter === catKey
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                {/* Instrument Rows */}
-                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 py-1">
+                {/* Matching Symbols List */}
+                <div
+                  role="listbox"
+                  className="max-h-72 divide-y divide-slate-100 overflow-y-auto"
+                >
                   {filteredInstruments.length === 0 ? (
-                    <div className="px-3 py-6 text-center text-xs text-slate-500">
-                      No F&amp;O symbol matches &ldquo;{symbolQuery}&rdquo;.
+                    <div className="px-4 py-6 text-center text-xs text-slate-500">
+                      No F&O symbol matches &ldquo;{symbolQuery}&rdquo;
                     </div>
                   ) : (
                     filteredInstruments.map((inst) => {
-                      const instSym = String(inst?.symbol ?? '');
-                      const instSeg = getInstrumentSegment(inst);
-                      const isSelected = instSym === symbol;
+                      const active = inst.symbol === symbol;
+                      const instChg =
+                        inst.prevClose > 0
+                          ? ((inst.spot - inst.prevClose) / inst.prevClose) * 100
+                          : 0;
                       return (
                         <button
-                          key={instSym}
+                          key={inst.symbol}
                           type="button"
                           role="option"
-                          aria-selected={isSelected}
-                          onClick={() => {
-                            onChangeSymbol(instSym);
-                            setDropdownOpen(false);
-                          }}
-                          className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
-                            isSelected
-                              ? 'bg-blue-50/90 text-blue-900'
-                              : 'hover:bg-slate-50 text-slate-800'
+                          aria-selected={active}
+                          onClick={() => handleSelectInstrument(inst.symbol)}
+                          className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
+                            active
+                              ? 'bg-blue-50/90'
+                              : 'hover:bg-slate-50'
                           }`}
                         >
-                          <div className="min-w-0 pr-2">
+                          <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className="font-mono font-bold text-slate-900">
-                                {instSym}
+                              <span className="text-xs font-bold text-slate-900">
+                                {inst.symbol}
                               </span>
                               <span
-                                className={`rounded px-1 py-0.2 text-[9px] font-bold uppercase ${
-                                  instSeg === 'INDEX'
+                                className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
+                                  inst.category === 'INDEX'
                                     ? 'bg-blue-100 text-blue-700'
                                     : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
-                                {instSeg}
+                                {inst.category === 'INDEX' ? 'IDX' : 'F&O'}
                               </span>
                             </div>
                             <div className="truncate text-[11px] text-slate-500">
-                              {String(inst?.name ?? instSym)} · Lot {inst?.lotSize ?? '-'}
+                              {inst.name}
                             </div>
                           </div>
-                          <div className="text-right font-mono shrink-0">
-                            <div className="font-semibold text-slate-800">
-                              {formatPrice(inst?.spot ?? 0)}
+
+                          <div className="shrink-0 text-right font-mono">
+                            <div className="text-xs font-semibold text-slate-900">
+                              {inst.spot.toLocaleString('en-IN', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </div>
+                            <div className="flex items-center justify-end gap-1.5 text-[10px]">
+                              <span className="text-slate-500">
+                                Lot {inst.lotSize}
+                              </span>
+                              <span
+                                className={
+                                  instChg >= 0
+                                    ? 'font-semibold text-emerald-600'
+                                    : 'font-semibold text-rose-600'
+                                }
+                              >
+                                {instChg >= 0 ? '+' : ''}
+                                {instChg.toFixed(2)}%
+                              </span>
                             </div>
                           </div>
                         </button>
@@ -353,212 +395,226 @@ export const MarketStrip: React.FC<MarketStripProps> = ({
                   )}
                 </div>
 
-                {/* Footer Hint */}
-                <div className="border-t border-slate-100 bg-slate-50/80 px-3 py-1.5 text-[10px] text-slate-500">
-                  {backendInstrumentsSynced
-                    ? 'Synced with NSE F&O instrument master'
-                    : 'NSE F&O Indices & Stocks · Lot sizes auto-applied'}
+                <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
+                  <span>Showing {filteredInstruments.length} NSE F&amp;O symbols</span>
+                  {backendInstrumentsSynced && (
+                    <span className="font-semibold text-emerald-700">
+                      Backend List Synced
+                    </span>
+                  )}
                 </div>
               </div>
             )}
           </div>
 
-          {/* Spot Price + Point Change + Percentage Change */}
-          <div className="flex flex-wrap items-baseline gap-2">
-            <span className="font-mono text-base font-bold text-slate-900">
-              {formatPrice(safeSpot)}
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-xs font-semibold ${
-                isPositive
-                  ? 'bg-emerald-50 text-emerald-700'
-                  : 'bg-rose-50 text-rose-700'
-              }`}
-            >
-              <span>
-                {isPositive ? '+' : ''}
-                {pointDiff.toFixed(2)} pts
-              </span>
-              <span>
-                ({isPositive ? '+' : ''}
-                {pctDiff.toFixed(2)}%)
-              </span>
-            </span>
-          </div>
-
-          {onOpenSpotChart && (
+          {/* Info Button */}
+          <div className="relative">
             <button
               type="button"
-              onClick={onOpenSpotChart}
-              title={`Open ${symbol} Spot Candlestick Chart`}
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                activeChartMode === 'SPOT'
-                  ? 'border-blue-600 bg-blue-600 text-white shadow-2xs'
-                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'
-              }`}
+              onClick={() => setInfoOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100 whitespace-nowrap"
             >
-              <LineChart className="h-3 w-3" aria-hidden="true" />
-              <span>Chart</span>
+              <Info className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+              <span>Info</span>
             </button>
-          )}
 
-          <div className="hidden h-4 w-px bg-slate-200 sm:block" />
+            {infoOpen && (
+              <div className="absolute left-0 top-9 z-40 w-72 rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-xl">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <span className="font-semibold text-slate-900">
+                    {symbol} Contract Specs
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInfoOpen(false)}
+                    className="text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <dl className="mt-2.5 space-y-1.5 font-mono">
+                  <div className="flex justify-between">
+                    <dt className="font-sans text-slate-500">Lot Size</dt>
+                    <dd className="font-semibold text-slate-900">
+                      {getLotSize(symbol)} Qty
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="font-sans text-slate-500">Strike Step</dt>
+                    <dd className="font-semibold text-slate-900">
+                      {activeInstrument?.strikeStep ?? 50} pts
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="font-sans text-slate-500">Put-Call Ratio (PCR)</dt>
+                    <dd className="font-semibold text-slate-900">{safePcr.toFixed(2)}</dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="font-sans text-slate-500">Max Pain Strike</dt>
+                    <dd className="font-semibold text-slate-900">
+                      {maxPain.toLocaleString('en-IN')}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="font-sans text-slate-500">Spot–Fut Basis</dt>
+                    <dd className="font-semibold text-emerald-700">
+                      {futPrice - spot >= 0 ? '+' : ''}
+                      {(futPrice - spot).toFixed(2)}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            )}
+          </div>
 
           {/* Expiry Selector */}
-          <div className="flex items-center gap-1.5">
-            <label htmlFor="expiry-select" className="text-xs font-medium text-slate-500">
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="expiry-selector"
+              className="text-xs font-medium text-slate-500 whitespace-nowrap"
+            >
               Expiry
             </label>
-            <div className="relative">
-              <select
-                id="expiry-select"
-                value={String(selectedExpiryId ?? '')}
-                onChange={(e) => onSelectExpiry(String(e.target.value ?? ''))}
-                className="h-8 appearance-none rounded-md border border-slate-300 bg-white pl-2.5 pr-7 text-xs font-semibold text-slate-800 shadow-2xs transition-colors hover:border-slate-400 focus:border-blue-500 focus:outline-none"
-              >
-                {(expiries ?? []).map((exp) => (
-                  <option key={String(exp?.id ?? '')} value={String(exp?.id ?? '')}>
-                    {String(exp?.label ?? exp?.id ?? '')}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
-                aria-hidden="true"
-              />
-            </div>
+            <select
+              id="expiry-selector"
+              value={selectedExpiryId}
+              onChange={(e) => onSelectExpiry(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900 transition-colors hover:border-slate-400 focus:border-blue-500 focus:outline-none"
+            >
+              {expiries.map((exp) => (
+                <option key={exp.id} value={exp.id}>
+                  {exp.shortLabel} ({exp.daysToExpiry}d)
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
-        {/* Center/Right: Market Metrics + Per Lot Toggle + Feed Mode Switcher */}
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <div className="hidden items-center gap-3.5 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-1.5 font-mono xl:flex">
-            <div className="inline-flex items-center gap-1.5">
-              <span className="font-sans text-[11px] text-slate-500">Fut Price</span>
-              <span className="font-semibold text-slate-800">{formatPrice(futPrice)}</span>
-              {onOpenFutChart && (
-                <button
-                  type="button"
-                  onClick={onOpenFutChart}
-                  title={`Open ${symbol} Futures Candlestick Chart`}
-                  className={`ml-0.5 inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 font-sans text-[10px] font-semibold transition-colors ${
-                    activeChartMode === 'FUT'
-                      ? 'border-blue-600 bg-blue-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'
-                  }`}
-                >
-                  <LineChart className="h-2.5 w-2.5" aria-hidden="true" />
-                  <span>Chart</span>
-                </button>
-              )}
-            </div>
-            <span className="text-slate-300">|</span>
-            <div>
-              <span className="font-sans text-[11px] text-slate-500">INDIAVIX </span>
-              <span className="font-semibold text-slate-800">{(Number(indiaVix) || 0).toFixed(2)}</span>
-            </div>
-            <span className="text-slate-300">|</span>
-            <div>
-              <span className="font-sans text-[11px] text-slate-500">IVP </span>
-              <span className="font-semibold text-slate-800">{Number(ivp) || 0}</span>
-            </div>
-            <span className="text-slate-300">|</span>
-            <div>
-              <span className="font-sans text-[11px] text-slate-500">PCR </span>
-              <span className="font-semibold text-slate-800">{(Number(pcr) || 0).toFixed(2)}</span>
-            </div>
-            <span className="text-slate-300">|</span>
-            <div>
-              <span className="font-sans text-[11px] text-slate-500">Max Pain </span>
-              <span className="font-semibold text-slate-800">
-                {(Number(maxPain) || 0).toLocaleString('en-IN')}
-              </span>
-            </div>
-          </div>
-
-          {/* Strike Filter */}
-          <div className="relative hidden md:block">
-            <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={String(strikeSearch ?? '')}
-              onChange={(e) => onChangeStrikeSearch(String(e.target.value ?? ''))}
-              placeholder="Filter strike..."
-              aria-label="Filter strike"
-              className="h-8 w-28 rounded-md border border-slate-300 bg-white pl-7 pr-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
-            />
-          </div>
-
-          {/* Per Lot Toggle */}
-          <button
-            type="button"
-            onClick={onTogglePerLot}
-            aria-pressed={perLot}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition-colors ${
-              perLot
-                ? 'border-blue-600 bg-blue-50 text-blue-700'
-                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Per Lot</span>
-          </button>
-
-          {/* Feed Mode Segmented Control (Mock Sim | Live Feed) */}
-          <div
-            role="group"
-            aria-label="Market Data Feed Mode"
-            className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-slate-100 p-0.5"
-          >
+        {/* Right Cluster: Fut Price + Fut Chart, INDIAVIX, IVP, PCR, Max Pain, Per Lot, Feed Mode + Status */}
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 text-xs">
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-500 whitespace-nowrap">Fut Price</span>
+            <span className="font-mono font-semibold text-slate-900">
+              {formatNiftyPrice(futPrice)}
+            </span>
             <button
               type="button"
-              onClick={() => onChangeFeedMode('MOCK')}
-              className={`h-7 rounded-md px-2.5 text-xs font-semibold transition-all ${
-                feedMode === 'MOCK'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
+              onClick={onOpenFutChart}
+              title={`Open ${symbol} Futures Candlestick Chart`}
+              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                activeChartMode === 'FUT'
+                  ? 'border-blue-500 bg-blue-50 text-blue-700'
+                  : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:text-blue-600'
               }`}
             >
-              Mock Sim
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeFeedMode('LIVE')}
-              className={`h-7 rounded-md px-2.5 text-xs font-semibold transition-all ${
-                feedMode === 'LIVE'
-                  ? 'bg-blue-600 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Live Feed
+              <CandlestickChart className="h-3 w-3" aria-hidden="true" />
+              <span>Chart</span>
             </button>
           </div>
 
-          {/* Connection Status Pill */}
-          <div
-            title={`Feed Mode: ${feedMode} · Status: ${liveStatus}`}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold ${statusBadge.pillClass}`}
-          >
-            <span className={`h-2 w-2 rounded-full ${statusBadge.dotClass}`} />
-            {statusBadge.icon}
-            <span>{statusBadge.label}</span>
+          <span aria-hidden="true" className="hidden h-4 w-px bg-slate-200 sm:inline-block" />
+
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-slate-500 whitespace-nowrap">INDIAVIX</span>
+            <span className="font-mono font-semibold text-slate-900">
+              {indiaVix.toFixed(2)}
+            </span>
           </div>
 
-          {/* Feed Config Button */}
-          <button
-            type="button"
-            onClick={onOpenFeedSettings}
-            title="Configure Live WebSocket / REST Feed"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
-          >
-            <Settings className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
-            <span className="hidden sm:inline">Feed</span>
-          </button>
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-slate-500 whitespace-nowrap">IVP</span>
+            <span className="font-mono font-semibold text-slate-900">{ivp}</span>
+          </div>
+
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-slate-500 whitespace-nowrap">PCR</span>
+            <span className="font-mono font-semibold text-slate-900">
+              {safePcr.toFixed(2)}
+            </span>
+          </div>
+
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-slate-500 whitespace-nowrap">Max Pain</span>
+            <span className="font-mono font-semibold text-slate-900">
+              {maxPain.toLocaleString('en-IN')}
+            </span>
+          </div>
+
+          <span aria-hidden="true" className="hidden h-4 w-px bg-slate-200 sm:inline-block" />
+
+          {/* Per Lot Toggle Switch */}
+          <div className="flex items-center gap-1.5">
+            <span className="font-medium text-slate-700 whitespace-nowrap">
+              Per Lot
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={perLot}
+              aria-label="Toggle Per Lot OI display"
+              onClick={onTogglePerLot}
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                perLot
+                  ? 'border-blue-600 bg-blue-600'
+                  : 'border-slate-300 bg-slate-200'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                  perLot ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <span aria-hidden="true" className="hidden h-4 w-px bg-slate-200 sm:inline-block" />
+
+          {/* Live Feed / Mock Simulation Toggle + Connection Status Badge */}
+          <div className="flex items-center gap-2">
+            <div
+              role="group"
+              aria-label="Feed mode"
+              className="flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeFeedMode('MOCK')}
+                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  feedMode === 'MOCK'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Mock Sim
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeFeedMode('LIVE')}
+                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  feedMode === 'LIVE'
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Live Feed
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenFeedSettings}
+              title="Open Feed Settings"
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${badgeConfig.containerClass}`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${badgeConfig.dotClass}`}
+              />
+              <span>{badgeConfig.label}</span>
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 };
