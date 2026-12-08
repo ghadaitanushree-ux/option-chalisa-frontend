@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://option-chalisa-frontend-web.vercel.app/sitemap.xml
