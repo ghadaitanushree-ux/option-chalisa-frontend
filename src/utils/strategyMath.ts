@@ -6,7 +6,11 @@ import {
   StrategyMetrics,
   StrategyPresetKey,
 } from '../types/options';
-import { blackScholes, normCDF } from './blackScholes';
+import {
+  MINUTES_PER_DAY,
+  blackScholesFromMinutes,
+  normCDF,
+} from './blackScholes';
 import { getBuiltinInstrument } from '../data/fnoInstruments';
 
 export const DEFAULT_LOT_SIZE = 65;
@@ -92,6 +96,115 @@ export function getATMStrike(spot: number, chain: OptionChainRow[]): number {
   return closest;
 }
 
+export const IST_OFFSET_MS = 330 * 60 * 1000;
+export const MARKET_OPEN_MINUTES_IST = 9 * 60 + 15; // 09:15 AM IST
+export const MARKET_CLOSE_MINUTES_IST = 15 * 60 + 30; // 03:30 PM IST
+
+export interface IstComponents {
+  isoDate: string;
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  weekday: number;
+  minutesOfDay: number;
+}
+
+export function floorToMinuteMs(epochMs: number): number {
+  return Math.floor(epochMs / 60_000) * 60_000;
+}
+
+export function getIstComponents(epochMs: number): IstComponents {
+  const shifted = new Date(epochMs + IST_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  const weekday = shifted.getUTCDay();
+  const isoDate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return {
+    isoDate,
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    weekday,
+    minutesOfDay: hour * 60 + minute,
+  };
+}
+
+export function istDateTimeToEpochMs(
+  isoDate: string,
+  hourIst: number,
+  minuteIst: number
+): number {
+  const parts = isoDate.split('-').map((n) => Number(n));
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return Date.now();
+  }
+  const [year, month, day] = parts;
+  return Date.UTC(year, month - 1, day, hourIst, minuteIst, 0, 0) - IST_OFFSET_MS;
+}
+
+function addDaysToIsoDate(isoDate: string, days: number): string {
+  const parts = isoDate.split('-').map((n) => Number(n));
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return isoDate;
+  }
+  const [y, m, d] = parts;
+  const dt = new Date(Date.UTC(y, m - 1, d + Math.round(days)));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+export function formatIstTime12h(hourIst: number, minuteIst: number): string {
+  const period = hourIst >= 12 ? 'PM' : 'AM';
+  const h12 = hourIst % 12 === 0 ? 12 : hourIst % 12;
+  return `${String(h12).padStart(2, '0')}:${String(minuteIst).padStart(2, '0')} ${period}`;
+}
+
+export function formatIstDateTimeSummary(epochMs: number): string {
+  const ist = getIstComponents(epochMs);
+  const wd = SHORT_WEEKDAYS[ist.weekday] ?? '';
+  const mon = SHORT_MONTHS[ist.month - 1] ?? '';
+  return `${wd}, ${ist.day} ${mon} ${formatIstTime12h(ist.hour, ist.minute)}`;
+}
+
+export function formatDurationRemaining(minutesRemaining: number): string {
+  const totalMins = Math.max(0, Math.round(minutesRemaining));
+  if (totalMins <= 0) return 'At expiry';
+  const days = Math.floor(totalMins / MINUTES_PER_DAY);
+  const remAfterDays = totalMins % MINUTES_PER_DAY;
+  const hours = Math.floor(remAfterDays / 60);
+  const mins = remAfterDays % 60;
+
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (mins > 0 || parts.length === 0) parts.push(`${mins}m`);
+  return `${parts.join(' ')} to expiry`;
+}
+
 function getLegDte(
   leg: StrategyLeg,
   defaultDte: number,
@@ -102,6 +215,57 @@ function getLegDte(
     (e) => e.id === leg.expiry || e.shortLabel === leg.expiry
   );
   return Math.max(match ? match.daysToExpiry : defaultDte, 0);
+}
+
+export function resolveLegExpiryTimestampMs(
+  leg: StrategyLeg,
+  defaultDte: number,
+  expiries?: ExpiryOption[],
+  nowTimestampMs: number = Date.now()
+): number {
+  const match = expiries?.find(
+    (e) => e.id === leg.expiry || e.shortLabel === leg.expiry
+  );
+  const candidateId = match?.id ?? leg.expiry;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(candidateId)) {
+    return istDateTimeToEpochMs(candidateId, 15, 30);
+  }
+  const nowIst = getIstComponents(nowTimestampMs);
+  const dte = Math.max(match ? match.daysToExpiry : defaultDte, 0);
+  const targetIso = addDaysToIsoDate(nowIst.isoDate, dte);
+  return istDateTimeToEpochMs(targetIso, 15, 30);
+}
+
+export function resolveNearestExpiryTimestampMs(
+  legs: StrategyLeg[],
+  fallbackExpiry: ExpiryOption,
+  expiries?: ExpiryOption[],
+  nowTimestampMs: number = Date.now()
+): number {
+  const activeLegs = legs.filter((l) => l.enabled);
+  if (activeLegs.length > 0) {
+    let minExpiryMs = Infinity;
+    for (const leg of activeLegs) {
+      const expMs = resolveLegExpiryTimestampMs(
+        leg,
+        fallbackExpiry.daysToExpiry,
+        expiries,
+        nowTimestampMs
+      );
+      if (expMs < minExpiryMs) minExpiryMs = expMs;
+    }
+    if (Number.isFinite(minExpiryMs)) return minExpiryMs;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(fallbackExpiry.id)) {
+    return istDateTimeToEpochMs(fallbackExpiry.id, 15, 30);
+  }
+  const nowIst = getIstComponents(nowTimestampMs);
+  const targetIso = addDaysToIsoDate(
+    nowIst.isoDate,
+    Math.max(fallbackExpiry.daysToExpiry, 0)
+  );
+  return istDateTimeToEpochMs(targetIso, 15, 30);
 }
 
 /**
@@ -133,34 +297,55 @@ export function computeExpiryPnlAtSpot(spot: number, legs: StrategyLeg[]): numbe
   return normalizeZero(total);
 }
 
-function solveImpliedVolatility(
+function solveImpliedVolatilityMinutes(
   spot: number,
   strike: number,
-  dte: number,
+  minutesToExpiry: number,
   type: 'CE' | 'PE',
   marketPrice: number,
   fallbackIv: number
 ): { iv: number; calibratedDirectly: boolean } {
   const safeFallback = Number.isFinite(fallbackIv) && fallbackIv > 1 ? fallbackIv : 14.0;
-  if (spot <= 0 || strike <= 0 || dte <= 0 || marketPrice <= 0.05) {
+  if (spot <= 0 || strike <= 0 || minutesToExpiry <= 0 || marketPrice <= 0.05) {
     return { iv: safeFallback, calibratedDirectly: false };
   }
 
-  const minFloorPrice = blackScholes(spot, strike, dte, 0.5, type).price;
+  const minFloorPrice = blackScholesFromMinutes(
+    spot,
+    strike,
+    minutesToExpiry,
+    0.5,
+    type,
+    0
+  ).price;
   if (marketPrice <= minFloorPrice + 0.05) {
     return { iv: safeFallback, calibratedDirectly: false };
   }
 
   let low = 0.5;
   let high = 250;
-  const maxCeilPrice = blackScholes(spot, strike, dte, high, type).price;
+  const maxCeilPrice = blackScholesFromMinutes(
+    spot,
+    strike,
+    minutesToExpiry,
+    high,
+    type,
+    0
+  ).price;
   if (marketPrice >= maxCeilPrice) {
     return { iv: high, calibratedDirectly: false };
   }
 
   for (let i = 0; i < 24; i++) {
     const mid = (low + high) / 2;
-    const price = blackScholes(spot, strike, dte, mid, type).price;
+    const price = blackScholesFromMinutes(
+      spot,
+      strike,
+      minutesToExpiry,
+      mid,
+      type,
+      0
+    ).price;
     if (price < marketPrice) {
       low = mid;
     } else {
@@ -178,7 +363,9 @@ export function computeTargetPnlAtSpot(
   defaultDte: number,
   ivShiftPercent: number,
   expiries?: ExpiryOption[],
-  referenceSpot?: number
+  referenceSpot?: number,
+  targetTimestampMs?: number,
+  nowTimestampMs?: number
 ): number {
   let total = 0;
   const rowMap = new Map<number, OptionChainRow>();
@@ -186,6 +373,7 @@ export function computeTargetPnlAtSpot(
 
   const refSpot =
     referenceSpot !== undefined && referenceSpot > 0 ? referenceSpot : spot;
+  const effectiveNowMs = nowTimestampMs ?? Date.now();
 
   for (const leg of legs) {
     if (!leg.enabled) continue;
@@ -204,10 +392,26 @@ export function computeTargetPnlAtSpot(
         ? liveQuote.ltp
         : 0;
 
-    const legDte = getLegDte(leg, defaultDte, expiries);
-    const remainingDte = Math.max(legDte - Math.max(daysPassed, 0), 0);
+    let totalMinutesToExpiry: number;
+    let remainingMinutes: number;
 
-    if (remainingDte <= 0) {
+    if (targetTimestampMs !== undefined && Number.isFinite(targetTimestampMs)) {
+      const legExpiryMs = resolveLegExpiryTimestampMs(
+        leg,
+        defaultDte,
+        expiries,
+        effectiveNowMs
+      );
+      totalMinutesToExpiry = Math.max((legExpiryMs - effectiveNowMs) / 60_000, 0);
+      remainingMinutes = Math.max((legExpiryMs - targetTimestampMs) / 60_000, 0);
+    } else {
+      const legDte = getLegDte(leg, defaultDte, expiries);
+      const remainingDte = Math.max(legDte - Math.max(daysPassed, 0), 0);
+      totalMinutesToExpiry = legDte * MINUTES_PER_DAY;
+      remainingMinutes = remainingDte * MINUTES_PER_DAY;
+    }
+
+    if (remainingMinutes <= 0) {
       total += computeLegExpiryPnl(spot, leg);
       continue;
     }
@@ -215,37 +419,39 @@ export function computeTargetPnlAtSpot(
     let calibratedIV = baseIV;
     let residualOffset = 0;
 
-    if (liveLtp > 0 && legDte > 0 && refSpot > 0) {
-      const solved = solveImpliedVolatility(
+    if (liveLtp > 0 && totalMinutesToExpiry > 0 && refSpot > 0) {
+      const solved = solveImpliedVolatilityMinutes(
         refSpot,
         leg.strike,
-        legDte,
+        totalMinutesToExpiry,
         leg.type,
         liveLtp,
         baseIV
       );
       calibratedIV = solved.iv;
       if (!solved.calibratedDirectly) {
-        const bsAtRef = blackScholes(
+        const bsAtRef = blackScholesFromMinutes(
           refSpot,
           leg.strike,
-          legDte,
+          totalMinutesToExpiry,
           calibratedIV,
-          leg.type
+          leg.type,
+          0
         ).price;
-        const timeWeight = remainingDte / legDte;
+        const timeWeight = Math.min(remainingMinutes / totalMinutesToExpiry, 1);
         const dist = (spot - refSpot) / Math.max(refSpot * 0.04, 1);
         residualOffset = (liveLtp - bsAtRef) * timeWeight * Math.exp(-dist * dist);
       }
     }
 
     const effectiveIV = Math.max(calibratedIV + ivShiftPercent, 1);
-    const bsTarget = blackScholes(
+    const bsTarget = blackScholesFromMinutes(
       spot,
       leg.strike,
-      remainingDte,
+      remainingMinutes,
       effectiveIV,
-      leg.type
+      leg.type,
+      0
     ).price;
     const optionPrice = Math.max(0, bsTarget + residualOffset);
 
@@ -387,6 +593,7 @@ export function computeStrategyMetrics(
   // Net call tail slope as S -> Infinity (+qty for long CE, -qty for short CE)
   let rightTailSlope = 0;
   let minActiveDte = Infinity;
+  const nowMs = Date.now();
 
   for (const leg of activeLegs) {
     const qty = Math.max(0, leg.lots) * getLotSize(leg.symbol);
@@ -401,9 +608,26 @@ export function computeStrategyMetrics(
     const row = rowMap.get(leg.strike);
     const iv = row ? (leg.type === 'CE' ? row.call.iv : row.put.iv) : 14.0;
     const legDte = getLegDte(leg, daysToExpiry, expiries);
-    if (legDte < minActiveDte) minActiveDte = legDte;
+    const legExpiryMs = resolveLegExpiryTimestampMs(
+      leg,
+      daysToExpiry,
+      expiries,
+      nowMs
+    );
+    const minsRemaining = Math.max((legExpiryMs - nowMs) / 60_000, 0);
+    const effectiveMinutes =
+      minsRemaining > 0 ? minsRemaining : legDte * MINUTES_PER_DAY;
+    const effectiveDte = effectiveMinutes / MINUTES_PER_DAY;
+    if (effectiveDte < minActiveDte) minActiveDte = effectiveDte;
 
-    const greeks = blackScholes(spot, leg.strike, legDte, iv, leg.type);
+    const greeks = blackScholesFromMinutes(
+      spot,
+      leg.strike,
+      effectiveMinutes,
+      iv,
+      leg.type,
+      0
+    );
 
     netDelta += sign * greeks.delta * leg.lots;
     netTheta += sign * greeks.theta * qty;
@@ -531,7 +755,10 @@ export function buildPayoffSeries(
   ivShiftPercent: number,
   rangePercent = 5,
   expiries?: ExpiryOption[],
-  breakevens: number[] = []
+  breakevens: number[] = [],
+  targetTimestampMs?: number,
+  nowTimestampMs?: number,
+  targetSpot?: number
 ): PayoffChartPoint[] {
   const activeLegs = legs.filter((l) => l.enabled);
   const center = spot > 0 ? spot : 25000;
@@ -573,6 +800,15 @@ export function buildPayoffSeries(
     }
   }
 
+  if (targetSpot !== undefined && Number.isFinite(targetSpot) && targetSpot > 0) {
+    if (targetSpot < minSpot) {
+      minSpot = Math.max(0, Math.floor((targetSpot - roundUnit) / roundUnit) * roundUnit);
+    }
+    if (targetSpot > maxSpot) {
+      maxSpot = Math.ceil((targetSpot + roundUnit) / roundUnit) * roundUnit;
+    }
+  }
+
   const sampleSet = new Set<number>();
   const span = Math.max(maxSpot - minSpot, roundUnit);
   const step = Math.max(Number((span / 100).toFixed(2)), 0.5);
@@ -583,6 +819,9 @@ export function buildPayoffSeries(
   }
   if (spot > 0) {
     sampleSet.add(Number(spot.toFixed(2)));
+  }
+  if (targetSpot !== undefined && Number.isFinite(targetSpot) && targetSpot > 0) {
+    sampleSet.add(Number(targetSpot.toFixed(2)));
   }
 
   // Always include every active strike price as an exact vertex for sharp spread corners
@@ -609,7 +848,9 @@ export function buildPayoffSeries(
       defaultDte,
       ivShiftPercent,
       expiries,
-      spot
+      spot,
+      targetTimestampMs,
+      nowTimestampMs
     ),
   }));
 }
