@@ -5,6 +5,18 @@ export const USER_PROFILE_STORAGE_KEY = 'option_chalisa_user_profile';
 
 const FALLBACK_LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
 
+export function isLocalHostRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = (window.location.hostname || '').toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local')
+  );
+}
+
 export function computeUserInitials(name: string, fallback = 'TR'): string {
   const cleaned = name
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
@@ -26,9 +38,10 @@ export function getDefaultBackendRestUrl(): string {
     (typeof import.meta !== 'undefined' &&
       (import.meta as { env?: Record<string, string | undefined> }).env
         ?.VITE_API_URL) ||
-    FALLBACK_LOCAL_BACKEND_URL;
+    '';
   const trimmed = raw.trim().replace(/\/+$/, '');
-  return trimmed || FALLBACK_LOCAL_BACKEND_URL;
+  if (trimmed) return trimmed;
+  return isLocalHostRuntime() ? FALLBACK_LOCAL_BACKEND_URL : '';
 }
 
 export function normalizeRestBaseUrl(restUrl?: string): string {
@@ -39,6 +52,7 @@ export function normalizeRestBaseUrl(restUrl?: string): string {
 export function deriveWsBaseUrl(restOrWsUrl?: string): string {
   const raw = (restOrWsUrl || '').trim();
   const base = raw || getDefaultBackendRestUrl();
+  if (!base) return '';
   try {
     const parsed = new URL(base);
     if (parsed.protocol === 'https:') {
@@ -59,13 +73,15 @@ export function deriveWsBaseUrl(restOrWsUrl?: string): string {
 }
 
 export function deriveOptionChainWsUrl(restOrWsUrl?: string): string {
-  return `${deriveWsBaseUrl(restOrWsUrl)}/ws/option-chain`;
+  const wsBase = deriveWsBaseUrl(restOrWsUrl);
+  return wsBase ? `${wsBase}/ws/option-chain` : '';
 }
 
 export function deriveOiAlertsWsUrl(restOrWsUrl?: string): string {
   const raw = (restOrWsUrl || '').trim();
   if (!raw) {
-    return `${deriveWsBaseUrl(getDefaultBackendRestUrl())}/ws/oi-alerts`;
+    const wsBase = deriveWsBaseUrl(getDefaultBackendRestUrl());
+    return wsBase ? `${wsBase}/ws/oi-alerts` : '';
   }
   try {
     const parsed = new URL(raw);
@@ -79,7 +95,8 @@ export function deriveOiAlertsWsUrl(restOrWsUrl?: string): string {
     parsed.hash = '';
     return parsed.toString();
   } catch {
-    return `${deriveWsBaseUrl(raw)}/ws/oi-alerts`;
+    const wsBase = deriveWsBaseUrl(raw);
+    return wsBase ? `${wsBase}/ws/oi-alerts` : '';
   }
 }
 
@@ -364,24 +381,26 @@ export async function fetchUpstoxUserProfile(
   const cleanBase = normalizeRestBaseUrl(restUrl);
   const headers = buildBackendHeaders(activeToken);
 
-  // 1. Try backend session/profile endpoints first (avoids browser CORS issues)
-  for (const url of [
-    `${cleanBase}/api/auth/upstox/profile`,
-    `${cleanBase}/api/user/profile`,
-    `${cleanBase}/api/profile`,
-  ]) {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3000);
-    try {
-      const res = await fetch(url, { headers, signal: controller.signal });
-      window.clearTimeout(timer);
-      if (res.ok) {
-        const json = await res.json();
-        const parsed = parseUserProfilePayload(json, 'BACKEND_SESSION');
-        if (parsed) return parsed;
+  // 1. Try backend session/profile endpoints first when a backend URL is configured
+  if (cleanBase) {
+    for (const url of [
+      `${cleanBase}/api/auth/upstox/profile`,
+      `${cleanBase}/api/user/profile`,
+      `${cleanBase}/api/profile`,
+    ]) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 3000);
+      try {
+        const res = await fetch(url, { headers, signal: controller.signal });
+        window.clearTimeout(timer);
+        if (res.ok) {
+          const json = await res.json();
+          const parsed = parseUserProfilePayload(json, 'BACKEND_SESSION');
+          if (parsed) return parsed;
+        }
+      } catch {
+        window.clearTimeout(timer);
       }
-    } catch {
-      window.clearTimeout(timer);
     }
   }
 
@@ -436,6 +455,13 @@ export async function requestUpstoxLoginUrl(
   restUrl?: string
 ): Promise<{ ok: boolean; authUrl?: string; error?: string }> {
   const cleanBase = normalizeRestBaseUrl(restUrl);
+  if (!cleanBase) {
+    return {
+      ok: false,
+      error:
+        'Backend REST API URL is not configured. Set VITE_API_URL or configure it in Feed & WebSocket Settings.',
+    };
+  }
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 10_000);
   try {

@@ -833,7 +833,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [shouldRunFallbackSim, selectedExpiry, activeInstrument]);
 
-  // Dedicated ws://127.0.0.1:8000/ws/oi-alerts + /api/oi-alerts fallback listener when LIVE & NSE Market Open
+  // Dedicated /ws/oi-alerts + /api/oi-alerts fallback listener when LIVE & NSE Market Open
   useEffect(() => {
     if (feedMode !== 'LIVE' || !nseMarketStatus.isMarketOpen) {
       if (oiWsRef.current) {
@@ -851,6 +851,7 @@ export default function App() {
     const pollOiAlertsRest = async () => {
       if (cancelled) return;
       const cfg = feedConfigRef.current;
+      if (!normalizeRestBaseUrl(cfg.restUrl)) return;
       const baseUrl = deriveOiAlertsRestUrl(cfg.restUrl);
       const alertCfg = oiAlertConfigRef.current;
       const params = new URLSearchParams({
@@ -892,7 +893,13 @@ export default function App() {
         oiWsRef.current = null;
       }
 
-      const wsUrl = deriveOiAlertsWsUrl(feedConfigRef.current.wsUrl);
+      const wsUrl = deriveOiAlertsWsUrl(
+        feedConfigRef.current.wsUrl || feedConfigRef.current.restUrl
+      );
+      if (!wsUrl) {
+        setOiWsConnected(false);
+        return;
+      }
       try {
         const sock = new WebSocket(wsUrl);
         oiWsRef.current = sock;
@@ -1063,6 +1070,9 @@ export default function App() {
       sym: string
     ): Promise<{ ok: boolean; expiries: ExpiryOption[]; error?: string }> => {
       const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
+      if (!cleanBase) {
+        return { ok: false, expiries: [] };
+      }
       const headers = buildBackendHeaders(cfg.apiToken);
 
       const query = `symbol=${encodeURIComponent(sym)}`;
@@ -1101,6 +1111,13 @@ export default function App() {
       expiryInput?: string
     ): Promise<{ ok: boolean; url?: string; error?: string; isEmpty?: boolean }> => {
       const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
+      if (!cleanBase) {
+        return {
+          ok: false,
+          error:
+            'Backend REST API URL is not configured. Set VITE_API_URL or configure it in Feed Settings.',
+        };
+      }
       const headers = buildBackendHeaders(cfg.apiToken);
 
       const normalizedExpiry = expiryInput ? normalizeExpiryToIso(expiryInput) : '';
@@ -1627,9 +1644,16 @@ export default function App() {
       closeSocket();
 
       if (!cfg.wsUrl.trim()) {
-        wsFailureRef.current = 'WebSocket URL is empty.';
+        const hasRest = Boolean(normalizeRestBaseUrl(cfg.restUrl));
+        wsFailureRef.current = hasRest
+          ? 'WebSocket URL is empty.'
+          : 'Backend URL is not configured.';
         setLiveStatus('RECONNECTING');
-        setLiveError('WebSocket URL is empty. Attempting REST polling fallback...');
+        setLiveError(
+          hasRest
+            ? 'WebSocket URL is empty. Attempting REST polling fallback...'
+            : 'Backend URL is not configured. Set VITE_API_URL or enter your backend URL in Feed Settings.'
+        );
         return;
       }
 
@@ -1741,6 +1765,7 @@ export default function App() {
     const probeLocalBackend = async () => {
       const cfg = feedConfigRef.current;
       const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
+      if (!cleanBase) return;
       const headers = buildBackendHeaders(cfg.apiToken);
 
       const controller = new AbortController();
@@ -1752,10 +1777,13 @@ export default function App() {
         );
         window.clearTimeout(timer);
         if (!cancelled && res.ok && !userForcedMockRef.current) {
-          const seq = ++syncSeqRef.current;
-          setFeedMode('LIVE');
-          connectWebSocket(cfg, false);
-          void syncSymbolFromBackend(symbolRef.current, cfg, seq);
+          await res.json();
+          if (!cancelled && !userForcedMockRef.current) {
+            const seq = ++syncSeqRef.current;
+            setFeedMode('LIVE');
+            connectWebSocket(cfg, false);
+            void syncSymbolFromBackend(symbolRef.current, cfg, seq);
+          }
           return;
         }
         if (res.status === 401) {
@@ -1776,10 +1804,13 @@ export default function App() {
         );
         window.clearTimeout(timer2);
         if (!cancelled && res2.ok && !userForcedMockRef.current) {
-          const seq = ++syncSeqRef.current;
-          setFeedMode('LIVE');
-          connectWebSocket(cfg, false);
-          void syncSymbolFromBackend(symbolRef.current, cfg, seq);
+          await res2.json();
+          if (!cancelled && !userForcedMockRef.current) {
+            const seq = ++syncSeqRef.current;
+            setFeedMode('LIVE');
+            connectWebSocket(cfg, false);
+            void syncSymbolFromBackend(symbolRef.current, cfg, seq);
+          }
         }
       } catch {
         window.clearTimeout(timer2);
