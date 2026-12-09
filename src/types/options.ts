@@ -64,12 +64,38 @@ export interface OrderRecord {
   id: string;
   timestamp: string;
   symbol: string;
+  expiry?: string;
   side: TradeSide;
   type: OptionType;
   strike: number;
   lots: number;
   price: number;
   status: 'EXECUTED' | 'OPEN';
+}
+
+export interface LiveQuoteSnapshot {
+  symbol: string;
+  spot: number;
+  prevClose: number;
+  futPrice: number;
+  indiaVix?: number;
+  ivp?: number;
+  pcr: number;
+  atmStrike: number;
+  atmIv: number;
+  maxPain?: number;
+  oiBuildup?: string;
+  source?: string;
+  updatedAt: number;
+}
+
+export interface LiveChainSnapshot {
+  symbol: string;
+  expiry: string;
+  spot: number;
+  prevClose: number;
+  chain: OptionChainRow[];
+  updatedAt: number;
 }
 
 export interface FeedConfig {

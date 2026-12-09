@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BarChart2,
@@ -6,6 +6,8 @@ import {
   Flame,
   Layers,
   LineChart as LineChartIcon,
+  Radio,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   TrendingDown,
@@ -26,11 +28,179 @@ import {
 } from 'recharts';
 import {
   ExpiryOption,
+  FeedConfig,
+  FeedMode,
+  LiveConnectionStatus,
+  LiveQuoteSnapshot,
   OptionChainRow,
   OptionType,
   TradeSide,
 } from '../types/options';
+import { BUILTIN_FNO_INSTRUMENTS, FnoInstrument } from '../data/fnoInstruments';
+import { buildBackendHeaders, normalizeRestBaseUrl } from '../utils/backendConfig';
+import {
+  CandleBar,
+  CandleTimeframe,
+  computeEMAFromValues,
+  computeRSIValues,
+  computeVWAPValues,
+  generateFallbackCandles,
+  parseBackendCandlesResponse,
+} from '../utils/chartEngine';
 import { getATMStrike, getLotSize } from '../utils/strategyMath';
+
+/* -------------------------------------------------------------------------- */
+/* SHARED LIVE EXPLORER BUILDER                                               */
+/* -------------------------------------------------------------------------- */
+
+interface ExplorerQuoteRow {
+  symbol: string;
+  sector: string;
+  ltp: number;
+  chgPct: number;
+  iv: number;
+  ivp: number;
+  pcr: number;
+  oiChg: number;
+  buildup: string;
+  isLiveSynced: boolean;
+  isActive: boolean;
+}
+
+const SECTOR_OVERRIDES: Record<string, string> = {
+  NIFTY: 'Index',
+  BANKNIFTY: 'Banking Index',
+  FINNIFTY: 'Financials Index',
+  MIDCPNIFTY: 'Midcap Index',
+  SENSEX: 'Index',
+  RELIANCE: 'Energy',
+  HDFCBANK: 'Banking',
+  ICICIBANK: 'Banking',
+  SBIN: 'Banking',
+  AXISBANK: 'Banking',
+  KOTAKBANK: 'Banking',
+  INDUSINDBK: 'Banking',
+  TCS: 'IT',
+  INFY: 'IT',
+  WIPRO: 'IT',
+  HCLTECH: 'IT',
+  TECHM: 'IT',
+  TATAMOTORS: 'Auto',
+  MARUTI: 'Auto',
+  M_M: 'Auto',
+  BAJAJ_AUTO: 'Auto',
+  SUNPHARMA: 'Pharma',
+  DRREDDY: 'Pharma',
+  CIPLA: 'Pharma',
+  ITC: 'FMCG',
+  HINDUNILVR: 'FMCG',
+  BHARTIARTL: 'Telecom',
+  LT: 'Infrastructure',
+  BAJFINANCE: 'Financials',
+  ADANIENT: 'Metals / Congl.',
+  TITAN: 'Consumer',
+  TATASTEEL: 'Metals',
+};
+
+function inferBuildupLabel(chgPct: number, pcr: number): string {
+  if (chgPct >= 0.4) {
+    return pcr >= 1.0 ? 'Long Buildup' : 'Short Covering';
+  }
+  if (chgPct <= -0.4) {
+    return pcr <= 0.95 ? 'Short Buildup' : 'Long Unwinding';
+  }
+  return pcr >= 1.05 ? 'Put Writing Support' : 'Call Writing Cap';
+}
+
+function buildExplorerRows(params: {
+  activeSymbol?: string;
+  spot?: number;
+  prevClose?: number;
+  pcr?: number;
+  chain?: OptionChainRow[];
+  instruments?: FnoInstrument[];
+  liveQuotesBySymbol?: Record<string, LiveQuoteSnapshot>;
+  feedMode?: FeedMode;
+}): ExplorerQuoteRow[] {
+  const list =
+    params.instruments && params.instruments.length > 0
+      ? params.instruments
+      : BUILTIN_FNO_INSTRUMENTS;
+  const activeUpper = (params.activeSymbol || '').trim().toUpperCase();
+  const quotes = params.liveQuotesBySymbol || {};
+
+  let activeAtmIv = 15.0;
+  let activeOiChgPct = 0;
+  if (params.chain && params.chain.length > 0 && (params.spot ?? 0) > 0) {
+    const atm = getATMStrike(params.spot!, params.chain);
+    const atmRow = params.chain.find((r) => r.strike === atm);
+    if (atmRow) {
+      const ivs = [atmRow.call.iv, atmRow.put.iv].filter((v) => v > 0);
+      if (ivs.length > 0) {
+        activeAtmIv = Number((ivs.reduce((a, b) => a + b, 0) / ivs.length).toFixed(1));
+      }
+    }
+    let totalOi = 0;
+    let totalChg = 0;
+    for (const r of params.chain) {
+      totalOi += r.call.oi + r.put.oi;
+      totalChg += r.call.oiChange + r.put.oiChange;
+    }
+    if (totalOi > 0) {
+      activeOiChgPct = Number(((totalChg / totalOi) * 100).toFixed(1));
+    }
+  }
+
+  return list.map((inst) => {
+    const sym = inst.symbol.toUpperCase();
+    const q = quotes[sym];
+    const isActive = Boolean(activeUpper && sym === activeUpper);
+
+    const ltp =
+      isActive && (params.spot ?? 0) > 0
+        ? params.spot!
+        : q?.spot ?? inst.spot;
+    const prev =
+      isActive && (params.prevClose ?? 0) > 0
+        ? params.prevClose!
+        : q?.prevClose ?? inst.prevClose;
+    const chgPct = prev > 0 ? Number((((ltp - prev) / prev) * 100).toFixed(2)) : 0;
+
+    const rowPcr = isActive
+      ? params.pcr ?? q?.pcr ?? 1.0
+      : q?.pcr && q.pcr > 0
+      ? q.pcr
+      : chgPct >= 0
+      ? 1.08
+      : 0.88;
+    const rowIv = isActive
+      ? activeAtmIv
+      : q?.atmIv && q.atmIv > 0
+      ? q.atmIv
+      : inst.vix;
+    const rowIvp = q?.ivp ?? inst.ivp;
+    const buildup =
+      isActive && params.chain && params.chain.length > 0
+        ? inferBuildupLabel(chgPct, rowPcr)
+        : q?.oiBuildup || inferBuildupLabel(chgPct, rowPcr);
+
+    return {
+      symbol: sym,
+      sector:
+        SECTOR_OVERRIDES[sym] ||
+        (inst.category === 'INDEX' ? 'Index' : 'F&O Stock'),
+      ltp,
+      chgPct,
+      iv: Number(rowIv.toFixed(1)),
+      ivp: Math.round(rowIvp),
+      pcr: Number(rowPcr.toFixed(2)),
+      oiChg: isActive ? activeOiChgPct : Number((chgPct * 4.2).toFixed(1)),
+      buildup,
+      isLiveSynced: isActive ? params.feedMode === 'LIVE' : Boolean(q),
+      isActive,
+    };
+  });
+}
 
 /* -------------------------------------------------------------------------- */
 /* 1. OPEN INTEREST                                                           */
@@ -224,15 +394,21 @@ export const MultiStrikeOIView: React.FC<MultiStrikeOIViewProps> = ({
   const [selectedStrikes, setSelectedStrikes] = useState<number[]>(defaultSelected);
   const [sideType, setSideType] = useState<'CE' | 'PE'>('CE');
 
-  const activeStrikes =
-    selectedStrikes.length > 0 ? selectedStrikes : defaultSelected;
+  useEffect(() => {
+    setSelectedStrikes(defaultSelected);
+  }, [symbol, defaultSelected]);
+
+  const chainStrikeSet = useMemo(() => new Set(chain.map((r) => r.strike)), [chain]);
+  const validSelected = selectedStrikes.filter((s) => chainStrikeSet.has(s));
+  const activeStrikes = validSelected.length > 0 ? validSelected : defaultSelected;
 
   const toggleStrike = (strike: number) => {
     setSelectedStrikes((prev) => {
-      if (prev.includes(strike)) {
-        return prev.length > 1 ? prev.filter((s) => s !== strike) : prev;
+      const filtered = prev.filter((s) => chainStrikeSet.has(s));
+      if (filtered.includes(strike)) {
+        return filtered.length > 1 ? filtered.filter((s) => s !== strike) : filtered;
       }
-      return [...prev.slice(-4), strike];
+      return [...filtered.slice(-4), strike];
     });
   };
 
@@ -243,8 +419,11 @@ export const MultiStrikeOIView: React.FC<MultiStrikeOIViewProps> = ({
       const point: Record<string, string | number> = { time };
       for (const st of activeStrikes) {
         const row = chain.find((r) => r.strike === st);
-        const endOi = row ? (sideType === 'CE' ? row.call.oi : row.put.oi) : 1000000;
-        const startOi = Math.max(endOi - (row ? (sideType === 'CE' ? row.call.oiChange : row.put.oiChange) : 0), 100000);
+        const endOi = row ? (sideType === 'CE' ? row.call.oi : row.put.oi) : 0;
+        const startOi = Math.max(
+          endOi - (row ? (sideType === 'CE' ? row.call.oiChange : row.put.oiChange) : 0),
+          0
+        );
         const val = startOi + (endOi - startOi) * Math.pow(progress, 0.85);
         point[`${st}`] = Number((val / 100000).toFixed(2));
       }
@@ -283,7 +462,7 @@ export const MultiStrikeOIView: React.FC<MultiStrikeOIViewProps> = ({
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        {chain.slice(0, 15).map((r) => {
+        {chain.slice(0, 17).map((r) => {
           const active = activeStrikes.includes(r.strike);
           return (
             <button
@@ -458,6 +637,10 @@ export const LiveOptionsChartsView: React.FC<LiveOptionsChartsViewProps> = ({
   const [selectedStrike, setSelectedStrike] = useState<number>(atm);
   const [optType, setOptType] = useState<OptionType>('CE');
 
+  useEffect(() => {
+    setSelectedStrike(atm);
+  }, [symbol, atm]);
+
   const activeRow =
     chain.find((r) => r.strike === selectedStrike) ||
     chain.find((r) => r.strike === atm) ||
@@ -613,9 +796,14 @@ export const MultiStraddleStrangleView: React.FC<MultiStraddleViewProps> = ({
   chain,
 }) => {
   const atm = getATMStrike(spot, chain);
-  const straddleRow = chain.find((r) => r.strike === atm);
-  const strangleCall = chain.find((r) => r.strike === atm + 200);
-  const stranglePut = chain.find((r) => r.strike === atm - 200);
+  const atmIdx = chain.findIndex((r) => r.strike === atm);
+  const straddleRow = atmIdx >= 0 ? chain[atmIdx] : chain[0];
+  const strangleCall =
+    atmIdx >= 0
+      ? chain[Math.min(chain.length - 1, atmIdx + 2)]
+      : chain[chain.length - 1];
+  const stranglePut =
+    atmIdx >= 0 ? chain[Math.max(0, atmIdx - 2)] : chain[0];
 
   const atmStraddlePrice = straddleRow
     ? Number((straddleRow.call.ltp + straddleRow.put.ltp).toFixed(2))
@@ -624,6 +812,11 @@ export const MultiStraddleStrangleView: React.FC<MultiStraddleViewProps> = ({
     strangleCall && stranglePut
       ? Number((strangleCall.call.ltp + stranglePut.put.ltp).toFixed(2))
       : 0;
+
+  const strangleLabel =
+    stranglePut && strangleCall
+      ? `${stranglePut.strike}PE+${strangleCall.strike}CE`
+      : 'OTM Strangle';
 
   const series = useMemo(() => {
     const times = ['09:15', '10:00', '10:45', '11:30', '12:15', '13:00', '13:45', '14:30', '15:15'];
@@ -645,7 +838,7 @@ export const MultiStraddleStrangleView: React.FC<MultiStraddleViewProps> = ({
             Multi Straddle–Strangle Combined Premium Charts ({symbol})
           </h2>
           <p className="text-xs text-slate-500">
-            Track combined ATM Straddle ({atm} CE+PE) and ±200 Strangle premium decay intraday.
+            Track combined ATM Straddle ({atm} CE+PE) and {strangleLabel} Strangle premium decay intraday.
           </p>
         </div>
 
@@ -655,7 +848,7 @@ export const MultiStraddleStrangleView: React.FC<MultiStraddleViewProps> = ({
             <strong className="text-blue-600">₹{atmStraddlePrice.toFixed(2)}</strong>
           </span>
           <span>
-            ±200 Strangle:{' '}
+            {strangleLabel}:{' '}
             <strong className="text-orange-600">₹{stranglePrice.toFixed(2)}</strong>
           </span>
         </div>
@@ -670,7 +863,7 @@ export const MultiStraddleStrangleView: React.FC<MultiStraddleViewProps> = ({
             <Tooltip />
             <Legend />
             <Line type="monotone" dataKey="straddle" name={`${atm} Straddle (₹)`} stroke="#2563EB" strokeWidth={2.5} />
-            <Line type="monotone" dataKey="strangle" name={`±200 Strangle (₹)`} stroke="#EA580C" strokeWidth={2.5} />
+            <Line type="monotone" dataKey="strangle" name={`${strangleLabel} (₹)`} stroke="#EA580C" strokeWidth={2.5} />
           </LineChart>
         </ResponsiveContainer>
       </div>
@@ -759,51 +952,148 @@ export const IVChartView: React.FC<IVChartViewProps> = ({
 /* 7. STOCK DATA, SCREENER, TECHNICAL SIGNALS, MARKET ANALYSIS, CALENDAR, MAP */
 /* -------------------------------------------------------------------------- */
 
-const FNO_UNIVERSE = [
-  { symbol: 'NIFTY', sector: 'Index', ltp: 25349.65, chgPct: -1.75, iv: 14.2, ivp: 42, pcr: 0.89, oiChg: 12.4, buildup: 'Short Buildup', rsi: 44.2, signal: 'Neutral-Bearish' },
-  { symbol: 'BANKNIFTY', sector: 'Banking', ltp: 52180.40, chgPct: -1.48, iv: 16.4, ivp: 48, pcr: 0.94, oiChg: 9.8, buildup: 'Short Buildup', rsi: 46.8, signal: 'Neutral' },
-  { symbol: 'FINNIFTY', sector: 'Financials', ltp: 23890.10, chgPct: -1.29, iv: 15.1, ivp: 44, pcr: 0.91, oiChg: 7.2, buildup: 'Long Unwinding', rsi: 48.1, signal: 'Neutral' },
-  { symbol: 'MIDCPNIFTY', sector: 'Midcap', ltp: 12645.75, chgPct: -1.54, iv: 17.8, ivp: 51, pcr: 0.86, oiChg: 14.1, buildup: 'Short Buildup', rsi: 42.5, signal: 'Bearish' },
-  { symbol: 'RELIANCE', sector: 'Energy', ltp: 1284.40, chgPct: 1.42, iv: 22.1, ivp: 58, pcr: 1.18, oiChg: 16.5, buildup: 'Long Buildup', rsi: 61.4, signal: 'Bullish' },
-  { symbol: 'HDFCBANK', sector: 'Banking', ltp: 1742.15, chgPct: 0.85, iv: 18.9, ivp: 39, pcr: 1.09, oiChg: 8.4, buildup: 'Long Buildup', rsi: 57.2, signal: 'Bullish' },
-  { symbol: 'TCS', sector: 'IT', ltp: 4186.80, chgPct: 1.94, iv: 20.5, ivp: 63, pcr: 1.24, oiChg: -6.2, buildup: 'Short Covering', rsi: 64.8, signal: 'Strong Bullish' },
-  { symbol: 'INFY', sector: 'IT', ltp: 1894.30, chgPct: 1.12, iv: 21.4, ivp: 54, pcr: 1.11, oiChg: -4.9, buildup: 'Short Covering', rsi: 59.0, signal: 'Bullish' },
-  { symbol: 'ICICIBANK', sector: 'Banking', ltp: 1298.50, chgPct: -0.62, iv: 19.6, ivp: 46, pcr: 0.92, oiChg: 5.1, buildup: 'Long Unwinding', rsi: 49.5, signal: 'Neutral' },
-  { symbol: 'TATAMOTORS', sector: 'Auto', ltp: 786.25, chgPct: -2.41, iv: 31.2, ivp: 78, pcr: 0.68, oiChg: 21.4, buildup: 'Short Buildup', rsi: 36.1, signal: 'Strong Bearish' },
-  { symbol: 'SUNPHARMA', sector: 'Pharma', ltp: 1814.90, chgPct: 0.48, iv: 23.0, ivp: 49, pcr: 1.04, oiChg: 4.3, buildup: 'Long Buildup', rsi: 55.3, signal: 'Bullish' },
-  { symbol: 'SBIN', sector: 'Banking', ltp: 818.60, chgPct: -1.15, iv: 26.4, ivp: 61, pcr: 0.81, oiChg: 11.7, buildup: 'Short Buildup', rsi: 43.9, signal: 'Bearish' },
-];
+interface StockDataViewProps {
+  activeSymbol?: string;
+  spot?: number;
+  prevClose?: number;
+  pcr?: number;
+  chain?: OptionChainRow[];
+  instruments?: FnoInstrument[];
+  liveQuotesBySymbol?: Record<string, LiveQuoteSnapshot>;
+  feedMode?: FeedMode;
+  liveStatus?: LiveConnectionStatus;
+  onSyncSymbols?: (symbols: string[]) => void;
+  onOpenIndexChain: (sym: string) => void;
+}
 
-export const StockDataView: React.FC<{ onOpenIndexChain: (sym: string) => void }> = ({
+export const StockDataView: React.FC<StockDataViewProps> = ({
+  activeSymbol,
+  spot,
+  prevClose,
+  pcr,
+  chain,
+  instruments,
+  liveQuotesBySymbol,
+  feedMode = 'MOCK',
+  liveStatus = 'MOCK',
+  onSyncSymbols,
   onOpenIndexChain,
 }) => {
   const [query, setQuery] = useState('');
-  const filtered = FNO_UNIVERSE.filter(
-    (item) =>
-      item.symbol.toLowerCase().includes(query.trim().toLowerCase()) ||
-      item.sector.toLowerCase().includes(query.trim().toLowerCase())
+  const [segmentFilter, setSegmentFilter] = useState<'ALL' | 'INDEX' | 'SYNCED'>('ALL');
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  const explorerRows = useMemo(
+    () =>
+      buildExplorerRows({
+        activeSymbol,
+        spot,
+        prevClose,
+        pcr,
+        chain,
+        instruments,
+        liveQuotesBySymbol,
+        feedMode,
+      }),
+    [activeSymbol, spot, prevClose, pcr, chain, instruments, liveQuotesBySymbol, feedMode]
   );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return explorerRows.filter((item) => {
+      if (segmentFilter === 'INDEX' && !item.sector.includes('Index')) return false;
+      if (segmentFilter === 'SYNCED' && !item.isLiveSynced) return false;
+      if (!q) return true;
+      return (
+        item.symbol.toLowerCase().includes(q) ||
+        item.sector.toLowerCase().includes(q)
+      );
+    });
+  }, [explorerRows, query, segmentFilter]);
+
+  const syncedCount = useMemo(
+    () => explorerRows.filter((r) => r.isLiveSynced).length,
+    [explorerRows]
+  );
+
+  const visibleRows = filtered.slice(0, 80);
+
+  const handleSyncVisible = () => {
+    if (!onSyncSymbols) return;
+    setIsSyncing(true);
+    onSyncSymbols(visibleRows.slice(0, 24).map((r) => r.symbol));
+    window.setTimeout(() => setIsSyncing(false), 900);
+  };
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white shadow-xs overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
         <div>
-          <h2 className="font-display text-sm font-bold text-slate-900">
-            F&amp;O Stock &amp; Index Data Explorer
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="font-display text-sm font-bold text-slate-900">
+              F&amp;O Stock &amp; Index Data Explorer ({explorerRows.length} Symbols)
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
+                feedMode === 'LIVE'
+                  ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border border-slate-200 bg-slate-100 text-slate-600'
+              }`}
+            >
+              <Radio className="h-2.5 w-2.5" />
+              {feedMode === 'LIVE'
+                ? `${syncedCount} LIVE (${liveStatus === 'CONNECTED' ? 'WS' : 'REST'})`
+                : 'MOCK SIM'}
+            </span>
+          </div>
           <p className="text-xs text-slate-500">
-            Spot, IV, IV Percentile, PCR, and Open Interest buildup across NSE derivatives.
+            Live Spot, % Change, ATM IV, PCR &amp; Open Interest buildup synced from backend feed.
           </p>
         </div>
-        <div className="flex items-center gap-2 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5">
-          <Search className="h-3.5 w-3.5 text-slate-400" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter symbol or sector..."
-            className="w-44 bg-transparent text-xs text-slate-800 focus:outline-none"
-          />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+            {(
+              [
+                ['ALL', 'All F&O'],
+                ['INDEX', 'Indices'],
+                ['SYNCED', `Live (${syncedCount})`],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setSegmentFilter(k)}
+                className={`rounded px-2 py-1 font-semibold ${
+                  segmentFilter === k ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {onSyncSymbols && (
+            <button
+              type="button"
+              onClick={handleSyncVisible}
+              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>Sync Quotes</span>
+            </button>
+          )}
+
+          <div className="flex items-center gap-2 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5">
+            <Search className="h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter symbol or sector..."
+              className="w-40 bg-transparent text-xs text-slate-800 focus:outline-none"
+            />
+          </div>
         </div>
       </div>
 
@@ -823,15 +1113,36 @@ export const StockDataView: React.FC<{ onOpenIndexChain: (sym: string) => void }
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200/80 font-mono">
-            {filtered.map((item) => (
-              <tr key={item.symbol} className="hover:bg-slate-50">
-                <td className="px-4 py-2.5 font-sans font-bold text-slate-900">{item.symbol}</td>
+            {visibleRows.map((item) => (
+              <tr
+                key={item.symbol}
+                className={`hover:bg-slate-50 ${item.isActive ? 'bg-blue-50/35' : ''}`}
+              >
+                <td className="px-4 py-2.5 font-sans font-bold text-slate-900">
+                  <div className="flex items-center gap-1.5">
+                    <span>{item.symbol}</span>
+                    {item.isLiveSynced && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                        title="Synced live quote"
+                      />
+                    )}
+                  </div>
+                </td>
                 <td className="px-4 py-2.5 font-sans text-slate-500">{item.sector}</td>
                 <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
-                  {item.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  {item.ltp.toLocaleString('en-IN', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
                 </td>
-                <td className={`px-4 py-2.5 text-right font-semibold ${item.chgPct >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                  {item.chgPct >= 0 ? '+' : ''}{item.chgPct.toFixed(2)}%
+                <td
+                  className={`px-4 py-2.5 text-right font-semibold ${
+                    item.chgPct >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                  }`}
+                >
+                  {item.chgPct >= 0 ? '+' : ''}
+                  {item.chgPct.toFixed(2)}%
                 </td>
                 <td className="px-4 py-2.5 text-right text-slate-700">{item.iv.toFixed(1)}%</td>
                 <td className="px-4 py-2.5 text-right text-slate-700">{item.ivp}</td>
@@ -839,7 +1150,9 @@ export const StockDataView: React.FC<{ onOpenIndexChain: (sym: string) => void }
                 <td className="px-4 py-2.5 font-sans">
                   <span
                     className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                      item.buildup.includes('Long Buildup') || item.buildup.includes('Short Covering')
+                      item.buildup.includes('Long Buildup') ||
+                      item.buildup.includes('Short Covering') ||
+                      item.buildup.includes('Support')
                         ? 'bg-emerald-50 text-emerald-700'
                         : 'bg-rose-50 text-rose-700'
                     }`}
@@ -848,17 +1161,13 @@ export const StockDataView: React.FC<{ onOpenIndexChain: (sym: string) => void }
                   </span>
                 </td>
                 <td className="px-4 py-2.5 text-right font-sans">
-                  {['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY'].includes(item.symbol) ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenIndexChain(item.symbol)}
-                      className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
-                    >
-                      Open Chain
-                    </button>
-                  ) : (
-                    <span className="text-[11px] text-slate-400">Cash/F&amp;O</span>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenIndexChain(item.symbol)}
+                    className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    Open Chain
+                  </button>
                 </td>
               </tr>
             ))}
@@ -869,10 +1178,45 @@ export const StockDataView: React.FC<{ onOpenIndexChain: (sym: string) => void }
   );
 };
 
-export const ScreenerView: React.FC = () => {
+interface ScreenerViewProps {
+  activeSymbol?: string;
+  spot?: number;
+  prevClose?: number;
+  pcr?: number;
+  chain?: OptionChainRow[];
+  instruments?: FnoInstrument[];
+  liveQuotesBySymbol?: Record<string, LiveQuoteSnapshot>;
+  feedMode?: FeedMode;
+}
+
+export const ScreenerView: React.FC<ScreenerViewProps> = ({
+  activeSymbol,
+  spot,
+  prevClose,
+  pcr,
+  chain,
+  instruments,
+  liveQuotesBySymbol,
+  feedMode,
+}) => {
   const [filter, setFilter] = useState<'ALL' | 'LONG_BUILDUP' | 'SHORT_COVERING' | 'HIGH_IVP'>('ALL');
 
-  const rows = FNO_UNIVERSE.filter((item) => {
+  const universe = useMemo(
+    () =>
+      buildExplorerRows({
+        activeSymbol,
+        spot,
+        prevClose,
+        pcr,
+        chain,
+        instruments,
+        liveQuotesBySymbol,
+        feedMode,
+      }).slice(0, 30),
+    [activeSymbol, spot, prevClose, pcr, chain, instruments, liveQuotesBySymbol, feedMode]
+  );
+
+  const rows = universe.filter((item) => {
     if (filter === 'LONG_BUILDUP') return item.buildup === 'Long Buildup';
     if (filter === 'SHORT_COVERING') return item.buildup === 'Short Covering';
     if (filter === 'HIGH_IVP') return item.ivp >= 55;
@@ -963,21 +1307,163 @@ export const ScreenerView: React.FC = () => {
   );
 };
 
-export const TechnicalSignalsView: React.FC<{ symbol: string; spot: number; pcr: number }> = ({
+interface TechnicalSignalsViewProps {
+  symbol: string;
+  spot: number;
+  prevClose?: number;
+  pcr: number;
+  feedMode?: FeedMode;
+  feedConfig?: FeedConfig;
+}
+
+export const TechnicalSignalsView: React.FC<TechnicalSignalsViewProps> = ({
   symbol,
   spot,
   pcr,
+  feedMode = 'MOCK',
+  feedConfig,
 }) => {
   const [timeframe, setTimeframe] = useState<'5m' | '15m' | '1H' | '1D'>('15m');
+  const [liveBars, setLiveBars] = useState<CandleBar[] | null>(null);
+  const [isLoadingBars, setIsLoadingBars] = useState(false);
 
-  const indicators = [
-    { name: 'RSI (14)', value: timeframe === '1D' ? '48.6' : '44.2', state: 'Neutral' },
-    { name: 'MACD (12,26)', value: '-32.4', state: 'Bearish' },
-    { name: 'EMA 20 vs 50', value: `${(spot * 1.003).toFixed(0)}`, state: 'Bearish' },
-    { name: 'Supertrend (10,3)', value: `${(spot * 1.008).toFixed(0)}`, state: 'Sell' },
-    { name: 'VWAP Intraday', value: `${(spot * 1.002).toFixed(0)}`, state: 'Below VWAP' },
-    { name: 'PCR Derivative Bias', value: pcr.toFixed(2), state: pcr >= 1 ? 'Bullish' : 'Neutral-Bearish' },
-  ];
+  useEffect(() => {
+    if (feedMode !== 'LIVE' || !feedConfig?.restUrl) {
+      setLiveBars(null);
+      return;
+    }
+
+    const cleanBase = normalizeRestBaseUrl(feedConfig.restUrl);
+    if (!cleanBase) {
+      setLiveBars(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 3500);
+    setIsLoadingBars(true);
+
+    const headers = buildBackendHeaders(feedConfig.apiToken);
+    const tfParam: CandleTimeframe = timeframe;
+    const url = `${cleanBase}/api/candles?symbol=${encodeURIComponent(
+      symbol
+    )}&instrument=SPOT&interval=${encodeURIComponent(tfParam)}`;
+
+    fetch(url, { headers, signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((json) => {
+        window.clearTimeout(timeout);
+        if (!json) {
+          setLiveBars(null);
+          return;
+        }
+        const parsed = parseBackendCandlesResponse(json, tfParam);
+        setLiveBars(parsed.bars.length > 0 ? parsed.bars : null);
+      })
+      .catch(() => {
+        window.clearTimeout(timeout);
+        setLiveBars(null);
+      })
+      .finally(() => setIsLoadingBars(false));
+
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [symbol, timeframe, feedMode, feedConfig?.restUrl, feedConfig?.apiToken]);
+
+  const bars = useMemo(() => {
+    if (liveBars && liveBars.length >= 20) {
+      const updated = [...liveBars];
+      const last = updated[updated.length - 1];
+      if (spot > 0 && last) {
+        updated[updated.length - 1] = {
+          ...last,
+          close: spot,
+          high: Math.max(last.high, spot),
+          low: Math.min(last.low, spot),
+        };
+      }
+      return updated;
+    }
+    return generateFallbackCandles(spot, `${symbol}-TECH-${timeframe}`, timeframe, false);
+  }, [liveBars, spot, symbol, timeframe]);
+
+  const indicators = useMemo(() => {
+    const closes = bars.map((b) => b.close);
+    const lastPrice = spot > 0 ? spot : closes[closes.length - 1] || 0;
+    const rsiArr = computeRSIValues(bars, 14, 'close');
+    const rsi = rsiArr[rsiArr.length - 1] ?? 50;
+    const rsiState = rsi >= 65 ? 'Bullish' : rsi <= 35 ? 'Bearish' : 'Neutral';
+
+    const ema12 = computeEMAFromValues(closes, 12);
+    const ema26 = computeEMAFromValues(closes, 26);
+    const macdVal =
+      (ema12[ema12.length - 1] ?? lastPrice) - (ema26[ema26.length - 1] ?? lastPrice);
+
+    const ema20 = computeEMAFromValues(closes, 20);
+    const ema50 = computeEMAFromValues(closes, 50);
+    const lastEma20 = ema20[ema20.length - 1] ?? lastPrice;
+    const lastEma50 = ema50[ema50.length - 1] ?? lastPrice;
+
+    const vwapArr = computeVWAPValues(bars);
+    const lastVwap = vwapArr[vwapArr.length - 1] ?? lastPrice;
+
+    // Simple ATR(10) band Supertrend level
+    const recent = bars.slice(-11);
+    let trSum = 0;
+    for (let i = 1; i < recent.length; i++) {
+      const curr = recent[i];
+      const prevCloseBar = recent[i - 1].close;
+      const tr = Math.max(
+        curr.high - curr.low,
+        Math.abs(curr.high - prevCloseBar),
+        Math.abs(curr.low - prevCloseBar)
+      );
+      trSum += tr;
+    }
+    const atr = recent.length > 1 ? trSum / (recent.length - 1) : lastPrice * 0.005;
+    const isUptrend = lastPrice >= lastEma20;
+    const supertrendLevel = isUptrend
+      ? lastPrice - 2.2 * atr
+      : lastPrice + 2.2 * atr;
+
+    return [
+      {
+        name: 'RSI (14)',
+        value: rsi.toFixed(1),
+        state: rsiState,
+      },
+      {
+        name: 'MACD (12,26)',
+        value: `${macdVal >= 0 ? '+' : ''}${macdVal.toFixed(2)}`,
+        state: macdVal >= 0 ? 'Bullish' : 'Bearish',
+      },
+      {
+        name: 'EMA 20 vs 50',
+        value: `${lastEma20.toFixed(1)} / ${lastEma50.toFixed(1)}`,
+        state: lastEma20 >= lastEma50 ? 'Bullish' : 'Bearish',
+      },
+      {
+        name: 'Supertrend (10,3)',
+        value: supertrendLevel.toFixed(2),
+        state: isUptrend ? 'Bullish (Buy)' : 'Sell',
+      },
+      {
+        name: 'VWAP Intraday',
+        value: lastVwap.toFixed(2),
+        state: lastPrice >= lastVwap ? 'Above VWAP (Bullish)' : 'Below VWAP (Bearish)',
+      },
+      {
+        name: 'PCR Derivative Bias',
+        value: pcr.toFixed(2),
+        state: pcr >= 1.05 ? 'Bullish' : pcr <= 0.85 ? 'Bearish' : 'Neutral',
+      },
+    ];
+  }, [bars, spot, pcr]);
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs space-y-4">
@@ -985,11 +1471,27 @@ export const TechnicalSignalsView: React.FC<{ symbol: string; spot: number; pcr:
         <div className="flex items-center gap-2">
           <Activity className="h-4 w-4 text-blue-600" />
           <div>
-            <h2 className="font-display text-sm font-bold text-slate-900">
-              Technical Signals — {symbol} ({timeframe})
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-sm font-bold text-slate-900">
+                Technical Signals — {symbol} ({timeframe})
+              </h2>
+              <span
+                className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
+                  liveBars && liveBars.length > 0
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : 'bg-slate-100 text-slate-600 border border-slate-200'
+                }`}
+              >
+                {isLoadingBars
+                  ? 'LOADING...'
+                  : liveBars && liveBars.length > 0
+                  ? 'LIVE CANDLES'
+                  : 'SPOT ANCHORED'}
+              </span>
+            </div>
             <p className="text-xs text-slate-500">
-              Oscillators, moving averages, and pivot levels synced with spot {spot.toFixed(2)}.
+              Oscillators, EMA crossovers, VWAP &amp; Supertrend synced with live spot{' '}
+              {spot.toFixed(2)}.
             </p>
           </div>
         </div>
@@ -1013,8 +1515,8 @@ export const TechnicalSignalsView: React.FC<{ symbol: string; spot: number; pcr:
         {indicators.map((ind) => (
           <div key={ind.name} className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
             <div className="text-xs font-medium text-slate-500">{ind.name}</div>
-            <div className="mt-1 flex items-baseline justify-between">
-              <span className="font-mono text-base font-bold text-slate-900">{ind.value}</span>
+            <div className="mt-1 flex items-baseline justify-between gap-2">
+              <span className="font-mono text-sm font-bold text-slate-900">{ind.value}</span>
               <span
                 className={`rounded px-2 py-0.5 text-[11px] font-bold ${
                   ind.state.includes('Bullish')
@@ -1034,34 +1536,78 @@ export const TechnicalSignalsView: React.FC<{ symbol: string; spot: number; pcr:
   );
 };
 
-export const MarketAnalysisView: React.FC<{
+interface MarketAnalysisViewProps {
   symbol: string;
   spot: number;
+  prevClose?: number;
   indiaVix: number;
   pcr: number;
   maxPain: number;
-}> = ({ symbol, spot, indiaVix, pcr, maxPain }) => {
+  instruments?: FnoInstrument[];
+  liveQuotesBySymbol?: Record<string, LiveQuoteSnapshot>;
+  feedMode?: FeedMode;
+}
+
+export const MarketAnalysisView: React.FC<MarketAnalysisViewProps> = ({
+  symbol,
+  spot,
+  prevClose,
+  indiaVix,
+  pcr,
+  maxPain,
+  instruments,
+  liveQuotesBySymbol,
+  feedMode = 'MOCK',
+}) => {
+  const breadth = useMemo(() => {
+    const rows = buildExplorerRows({
+      activeSymbol: symbol,
+      spot,
+      prevClose,
+      pcr,
+      instruments,
+      liveQuotesBySymbol,
+      feedMode,
+    });
+    let advances = 0;
+    let declines = 0;
+    for (const r of rows) {
+      if (r.chgPct >= 0) advances += 1;
+      else declines += 1;
+    }
+    const total = Math.max(advances + declines, 1);
+    const advPct = Math.round((advances / total) * 100);
+    return { advances, declines, advPct, total };
+  }, [symbol, spot, prevClose, pcr, instruments, liveQuotesBySymbol, feedMode]);
+
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-xs space-y-4">
       <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
         <BarChart2 className="h-4 w-4 text-blue-600" />
         <h2 className="font-display text-sm font-bold text-slate-900">
-          Market Analysis &amp; Breadth Snapshot
+          Market Analysis &amp; Breadth Snapshot — {symbol}
         </h2>
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-          <div className="text-xs font-semibold text-slate-700">NSE Market Breadth</div>
+          <div className="text-xs font-semibold text-slate-700">
+            NSE F&amp;O Breadth ({breadth.total} Tracked)
+          </div>
           <div className="mt-2 flex items-center justify-between font-mono text-xs">
-            <span className="text-emerald-600 font-bold">Advances: 18</span>
-            <span className="text-rose-600 font-bold">Declines: 32</span>
+            <span className="font-bold text-emerald-600">Advances: {breadth.advances}</span>
+            <span className="font-bold text-rose-600">Declines: {breadth.declines}</span>
           </div>
           <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-rose-200">
-            <div className="bg-emerald-500" style={{ width: '36%' }} />
+            <div
+              className="bg-emerald-500 transition-all"
+              style={{ width: `${breadth.advPct}%` }}
+            />
           </div>
           <p className="mt-2 text-[11px] text-slate-500">
-            IT &amp; Energy advancing; Banking and Auto dragging {symbol}.
+            {breadth.advances >= breadth.declines
+              ? `Positive breadth (${breadth.advPct}% advancing) supporting ${symbol}.`
+              : `Cautious breadth (${100 - breadth.advPct}% declining) across F&O constituents.`}
           </p>
         </div>
 
@@ -1071,13 +1617,17 @@ export const MarketAnalysisView: React.FC<{
             INDIA VIX {indiaVix.toFixed(2)}
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
-            Moderate volatility regime. Defined-risk spreads &amp; iron condors retain positive theta carry.
+            {indiaVix >= 18
+              ? 'Elevated VIX regime. Defined-risk credit spreads & wider wings help manage tail moves.'
+              : 'Moderate volatility regime. Defined-risk spreads & iron condors retain positive theta carry.'}
           </p>
         </div>
 
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-          <div className="text-xs font-semibold text-slate-700">Derivatives Positioning</div>
-          <div className="mt-2 font-mono text-xs text-slate-800 space-y-1">
+          <div className="text-xs font-semibold text-slate-700">
+            {symbol} Derivatives Positioning
+          </div>
+          <div className="mt-2 space-y-1 font-mono text-xs text-slate-800">
             <div>Spot: <strong>{spot.toFixed(2)}</strong></div>
             <div>PCR: <strong>{pcr.toFixed(2)}</strong></div>
             <div>Max Pain: <strong>{maxPain.toLocaleString('en-IN')}</strong></div>
@@ -1088,13 +1638,14 @@ export const MarketAnalysisView: React.FC<{
   );
 };
 
-export const StockMarketCalendarView: React.FC<{ expiries: ExpiryOption[] }> = ({
-  expiries,
-}) => {
+export const StockMarketCalendarView: React.FC<{
+  symbol?: string;
+  expiries: ExpiryOption[];
+}> = ({ symbol = 'NIFTY', expiries }) => {
   const events = [
     ...expiries.map((e) => ({
       date: e.shortLabel,
-      title: `NIFTY ${e.isMonthly ? 'Monthly' : 'Weekly'} F&O Expiry`,
+      title: `${symbol} ${e.isMonthly ? 'Monthly' : 'Weekly'} F&O Expiry`,
       category: 'Expiry',
       impact: 'High',
     })),
@@ -1108,7 +1659,7 @@ export const StockMarketCalendarView: React.FC<{ expiries: ExpiryOption[] }> = (
       <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
         <Calendar className="h-4 w-4 text-blue-600" />
         <h2 className="font-display text-sm font-bold text-slate-900">
-          Stock Market, Expiry &amp; Macro Calendar
+          {symbol} Expiry &amp; Macro Calendar
         </h2>
       </div>
       <div className="mt-3 divide-y divide-slate-200/80">
@@ -1143,12 +1694,62 @@ export const StockMarketCalendarView: React.FC<{ expiries: ExpiryOption[] }> = (
   );
 };
 
-export const HeatmapView: React.FC<{ onOpenIndexChain: (sym: string) => void }> = ({
+interface HeatmapViewProps {
+  activeSymbol?: string;
+  spot?: number;
+  prevClose?: number;
+  pcr?: number;
+  chain?: OptionChainRow[];
+  instruments?: FnoInstrument[];
+  liveQuotesBySymbol?: Record<string, LiveQuoteSnapshot>;
+  feedMode?: FeedMode;
+  onSyncSymbols?: (symbols: string[]) => void;
+  onOpenIndexChain: (sym: string) => void;
+}
+
+export const HeatmapView: React.FC<HeatmapViewProps> = ({
+  activeSymbol,
+  spot,
+  prevClose,
+  pcr,
+  chain,
+  instruments,
+  liveQuotesBySymbol,
+  feedMode = 'MOCK',
+  onSyncSymbols,
   onOpenIndexChain,
 }) => {
+  const [filterMode, setFilterMode] = useState<'TOP' | 'INDICES' | 'SYNCED'>('TOP');
+
+  const explorerRows = useMemo(
+    () =>
+      buildExplorerRows({
+        activeSymbol,
+        spot,
+        prevClose,
+        pcr,
+        chain,
+        instruments,
+        liveQuotesBySymbol,
+        feedMode,
+      }),
+    [activeSymbol, spot, prevClose, pcr, chain, instruments, liveQuotesBySymbol, feedMode]
+  );
+
+  const tiles = useMemo(() => {
+    if (filterMode === 'INDICES') {
+      return explorerRows.filter((r) => r.sector.includes('Index'));
+    }
+    if (filterMode === 'SYNCED') {
+      const synced = explorerRows.filter((r) => r.isLiveSynced);
+      return synced.length > 0 ? synced : explorerRows.slice(0, 24);
+    }
+    return explorerRows.slice(0, 24);
+  }, [explorerRows, filterMode]);
+
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs space-y-4">
-      <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
         <div className="flex items-center gap-2">
           <Flame className="h-4 w-4 text-orange-500" />
           <div>
@@ -1156,11 +1757,44 @@ export const HeatmapView: React.FC<{ onOpenIndexChain: (sym: string) => void }> 
               NSE F&amp;O Sector &amp; Stock Heatmap
             </h2>
             <p className="text-xs text-slate-500">
-              Color intensity reflects price change % and Open Interest buildup.
+              Live price change % &amp; OI buildup. Click any tile to open its Option Chain.
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2 text-[11px]">
+
+        <div className="flex flex-wrap items-center gap-3 text-[11px]">
+          <div className="flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5">
+            {(
+              [
+                ['TOP', 'Top 24 F&O'],
+                ['INDICES', 'Indices'],
+                ['SYNCED', 'Live Synced'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setFilterMode(k)}
+                className={`rounded px-2 py-1 font-semibold ${
+                  filterMode === k ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {onSyncSymbols && (
+            <button
+              type="button"
+              onClick={() => onSyncSymbols(tiles.map((t) => t.symbol))}
+              className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-1 font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Sync</span>
+            </button>
+          )}
+
           <span className="inline-flex items-center gap-1 text-emerald-700">
             <TrendingUp className="h-3.5 w-3.5" /> Bullish
           </span>
@@ -1171,7 +1805,7 @@ export const HeatmapView: React.FC<{ onOpenIndexChain: (sym: string) => void }> 
       </div>
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
-        {FNO_UNIVERSE.map((item) => {
+        {tiles.map((item) => {
           const pos = item.chgPct >= 0;
           const strong = Math.abs(item.chgPct) >= 1.5;
           const tileClass = pos
@@ -1182,29 +1816,34 @@ export const HeatmapView: React.FC<{ onOpenIndexChain: (sym: string) => void }> 
             ? 'border-rose-300 bg-rose-100 text-rose-950'
             : 'border-rose-200 bg-rose-50 text-rose-900';
 
-          const isIndex = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY'].includes(item.symbol);
-
           return (
             <button
               key={item.symbol}
               type="button"
-              onClick={() => {
-                if (isIndex) onOpenIndexChain(item.symbol);
-              }}
-              className={`flex flex-col justify-between rounded-lg border p-3 text-left transition-transform hover:scale-[1.01] ${tileClass} ${
-                isIndex ? 'cursor-pointer' : 'cursor-default'
+              onClick={() => onOpenIndexChain(item.symbol)}
+              className={`flex cursor-pointer flex-col justify-between rounded-lg border p-3 text-left transition-transform hover:scale-[1.01] ${tileClass} ${
+                item.isActive ? 'ring-2 ring-blue-500' : ''
               }`}
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="font-display text-xs font-bold">{item.symbol}</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-display text-xs font-bold">{item.symbol}</span>
+                  {item.isLiveSynced && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+                  )}
+                </div>
                 <span className="text-[10px] opacity-75">{item.sector}</span>
               </div>
               <div className="mt-2 flex items-baseline justify-between font-mono">
                 <span className="text-xs font-semibold">
-                  {item.ltp.toLocaleString('en-IN')}
+                  {item.ltp.toLocaleString('en-IN', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
                 </span>
                 <span className="text-sm font-bold">
-                  {pos ? '+' : ''}{item.chgPct.toFixed(2)}%
+                  {pos ? '+' : ''}
+                  {item.chgPct.toFixed(2)}%
                 </span>
               </div>
               <div className="mt-1 flex items-center justify-between text-[10px] opacity-85">

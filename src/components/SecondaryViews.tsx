@@ -1,42 +1,377 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Radio, RefreshCw, X } from 'lucide-react';
 import {
+  FeedMode,
+  LiveChainSnapshot,
+  LiveConnectionStatus,
+  LiveQuoteSnapshot,
   OptionChainRow,
+  OptionType,
   OrderRecord,
   StrategyLeg,
 } from '../types/options';
-import { getLotSize } from '../utils/strategyMath';
+import { FnoInstrument } from '../data/fnoInstruments';
+import { normalizeExpiryToIso } from '../utils/feedParser';
+import { getATMStrike, getLotSize } from '../utils/strategyMath';
 import { formatNiftyPrice, formatSignedINR } from '../utils/formatters';
 
+function resolveLiveContractLtp(params: {
+  symbol: string;
+  expiry?: string;
+  strike: number;
+  type: OptionType;
+  fallbackPrice: number;
+  activeSymbol: string;
+  activeExpiryId: string;
+  activeChain: OptionChainRow[];
+  liveChainsByKey: Record<string, LiveChainSnapshot>;
+}): { ltp: number; isLiveMatched: boolean; matchedExpiry?: string } {
+  const targetSym = params.symbol.trim().toUpperCase();
+  const activeSym = params.activeSymbol.trim().toUpperCase();
+  const targetExpIso = params.expiry ? normalizeExpiryToIso(params.expiry) : '';
+  const activeExpIso = params.activeExpiryId
+    ? normalizeExpiryToIso(params.activeExpiryId)
+    : '';
+
+  const pickRowLtp = (rows: OptionChainRow[]): number | null => {
+    const row = rows.find((r) => r.strike === params.strike);
+    if (!row) return null;
+    const val = params.type === 'CE' ? row.call.ltp : row.put.ltp;
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  };
+
+  if (
+    targetSym === activeSym &&
+    (!targetExpIso || !activeExpIso || targetExpIso === activeExpIso)
+  ) {
+    const activeLtp = pickRowLtp(params.activeChain);
+    if (activeLtp !== null) {
+      return {
+        ltp: activeLtp,
+        isLiveMatched: true,
+        matchedExpiry: activeExpIso || params.expiry,
+      };
+    }
+  }
+
+  if (targetExpIso) {
+    const exactKey = `${targetSym}::${targetExpIso}`;
+    const exactSnap = params.liveChainsByKey[exactKey];
+    if (exactSnap && exactSnap.chain.length > 0) {
+      const snapLtp = pickRowLtp(exactSnap.chain);
+      if (snapLtp !== null) {
+        return {
+          ltp: snapLtp,
+          isLiveMatched: true,
+          matchedExpiry: exactSnap.expiry,
+        };
+      }
+    }
+  }
+
+  const latestSnap = params.liveChainsByKey[`${targetSym}::LATEST`];
+  if (latestSnap && latestSnap.chain.length > 0 && (!targetExpIso || normalizeExpiryToIso(latestSnap.expiry) === targetExpIso)) {
+    const snapLtp = pickRowLtp(latestSnap.chain);
+    if (snapLtp !== null) {
+      return {
+        ltp: snapLtp,
+        isLiveMatched: true,
+        matchedExpiry: latestSnap.expiry,
+      };
+    }
+  }
+
+  return {
+    ltp: params.fallbackPrice,
+    isLiveMatched: false,
+    matchedExpiry: targetExpIso || params.expiry,
+  };
+}
+
+function getAtmIvFromChain(spot: number, chain: OptionChainRow[], fallbackIv = 15.0): number {
+  if (chain.length === 0) return fallbackIv;
+  const atm = getATMStrike(spot, chain);
+  const row = chain.find((r) => r.strike === atm);
+  if (!row) return fallbackIv;
+  const vals = [row.call.iv, row.put.iv].filter((v) => Number.isFinite(v) && v > 0);
+  if (vals.length === 0) return fallbackIv;
+  return Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2));
+}
+
+function formatSourceLabel(
+  feedMode: FeedMode,
+  liveStatus: LiveConnectionStatus,
+  source?: string
+): { label: string; isLive: boolean } {
+  if (feedMode !== 'LIVE') {
+    return { label: 'MOCK SIM', isLive: false };
+  }
+  if (source === 'UPSTOX_LIVE') {
+    return { label: 'UPSTOX LIVE', isLive: true };
+  }
+  if (source === 'FREE_PREVIEW' || source === 'YAHOO_NSE_DELAYED' || source === 'BHAVCOPY_EOD') {
+    return { label: 'LIVE PREVIEW', isLive: true };
+  }
+  if (liveStatus === 'CONNECTED') return { label: 'WS LIVE', isLive: true };
+  if (liveStatus === 'REST_POLLING') return { label: 'REST LIVE', isLive: true };
+  return { label: 'SYNCING', isLive: false };
+}
+
+const WATCHLIST_STORAGE_KEY = 'option_chalisa_watchlist_symbols_v1';
+const CORE_WATCHLIST_CODES = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'INDIAVIX'];
+
+const INDEX_DISPLAY_NAMES: Record<string, string> = {
+  NIFTY: 'NIFTY 50',
+  BANKNIFTY: 'NIFTY BANK',
+  FINNIFTY: 'NIFTY FIN SERVICE',
+  MIDCPNIFTY: 'NIFTY MID SELECT',
+  SENSEX: 'BSE SENSEX',
+  INDIAVIX: 'INDIA VIX',
+};
+
 interface WatchlistViewProps {
+  activeSymbol: string;
+  spot: number;
+  prevClose: number;
+  indiaVix: number;
+  pcr: number;
+  chain: OptionChainRow[];
+  instruments: FnoInstrument[];
+  liveQuotesBySymbol: Record<string, LiveQuoteSnapshot>;
+  feedMode: FeedMode;
+  liveStatus: LiveConnectionStatus;
+  onRefresh?: () => void;
   onSelectSymbol: (symbol: string) => void;
 }
 
-const WATCHLIST_ROWS = [
-  { symbol: 'NIFTY 50', code: 'NIFTY', ltp: 25349.65, chg: -451.52, chgPct: -1.75, iv: 14.2, pcr: 0.89 },
-  { symbol: 'NIFTY BANK', code: 'BANKNIFTY', ltp: 52180.40, chg: -784.15, chgPct: -1.48, iv: 16.4, pcr: 0.94 },
-  { symbol: 'NIFTY FIN SERVICE', code: 'FINNIFTY', ltp: 23890.10, chg: -312.60, chgPct: -1.29, iv: 15.1, pcr: 0.91 },
-  { symbol: 'NIFTY MID SELECT', code: 'MIDCPNIFTY', ltp: 12645.75, chg: -198.40, chgPct: -1.54, iv: 17.8, pcr: 0.86 },
-  { symbol: 'INDIA VIX', code: 'INDIAVIX', ltp: 14.82, chg: 0.94, chgPct: 6.77, iv: 14.82, pcr: 0 },
-];
+export const WatchlistView: React.FC<WatchlistViewProps> = ({
+  activeSymbol,
+  spot,
+  prevClose,
+  indiaVix,
+  pcr,
+  chain,
+  instruments,
+  liveQuotesBySymbol,
+  feedMode,
+  liveStatus,
+  onRefresh,
+  onSelectSymbol,
+}) => {
+  const [trackedCodes, setTrackedCodes] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(WATCHLIST_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const cleaned = parsed
+            .map((s) => String(s || '').trim().toUpperCase())
+            .filter(Boolean);
+          for (const core of CORE_WATCHLIST_CODES) {
+            if (!cleaned.includes(core)) cleaned.push(core);
+          }
+          return cleaned;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [...CORE_WATCHLIST_CODES];
+  });
+  const [addCode, setAddCode] = useState<string>('RELIANCE');
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
-export const WatchlistView: React.FC<WatchlistViewProps> = ({ onSelectSymbol }) => {
+  useEffect(() => {
+    const activeUpper = activeSymbol.trim().toUpperCase();
+    if (activeUpper && !trackedCodes.includes(activeUpper)) {
+      setTrackedCodes((prev) =>
+        prev.includes(activeUpper) ? prev : [...prev, activeUpper]
+      );
+    }
+  }, [activeSymbol, trackedCodes]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        WATCHLIST_STORAGE_KEY,
+        JSON.stringify(trackedCodes)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [trackedCodes]);
+
+  const instrumentMap = useMemo(() => {
+    const map = new Map<string, FnoInstrument>();
+    for (const inst of instruments) {
+      map.set(inst.symbol.toUpperCase(), inst);
+    }
+    return map;
+  }, [instruments]);
+
+  const addableOptions = useMemo(
+    () =>
+      instruments
+        .filter((inst) => !trackedCodes.includes(inst.symbol.toUpperCase()))
+        .slice(0, 220),
+    [instruments, trackedCodes]
+  );
+
+  const rows = useMemo(() => {
+    const activeUpper = activeSymbol.trim().toUpperCase();
+    const activeAtmIv = getAtmIvFromChain(spot, chain, 14.5);
+
+    return trackedCodes.map((code) => {
+      const upper = code.toUpperCase();
+      const inst = instrumentMap.get(upper);
+      const quote = liveQuotesBySymbol[upper];
+
+      if (upper === 'INDIAVIX') {
+        const vixLtp = quote?.spot ?? indiaVix;
+        const vixPrev = quote?.prevClose ?? (vixLtp > 0 ? Number((vixLtp / 1.015).toFixed(2)) : 14.5);
+        const chg = vixLtp - vixPrev;
+        const chgPct = vixPrev > 0 ? (chg / vixPrev) * 100 : 0;
+        return {
+          code: upper,
+          name: INDEX_DISPLAY_NAMES[upper] || 'INDIA VIX',
+          ltp: vixLtp,
+          chg,
+          chgPct,
+          iv: vixLtp,
+          pcr: 0,
+          isActive: false,
+          isSynced: Boolean(quote),
+          source: quote?.source,
+          removable: false,
+        };
+      }
+
+      const isActive = upper === activeUpper;
+      const ltp = isActive ? spot : quote?.spot ?? inst?.spot ?? 0;
+      const basePrev = isActive
+        ? prevClose
+        : quote?.prevClose ?? inst?.prevClose ?? ltp;
+      const chg = ltp - basePrev;
+      const chgPct = basePrev > 0 ? (chg / basePrev) * 100 : 0;
+      const rowIv = isActive
+        ? activeAtmIv
+        : quote?.atmIv ?? inst?.vix ?? 15.0;
+      const rowPcr = isActive ? pcr : quote?.pcr ?? 0;
+
+      return {
+        code: upper,
+        name: INDEX_DISPLAY_NAMES[upper] || inst?.name || `${upper} F&O`,
+        ltp,
+        chg,
+        chgPct,
+        iv: rowIv,
+        pcr: rowPcr,
+        isActive,
+        isSynced: isActive ? feedMode === 'LIVE' : Boolean(quote),
+        source: isActive ? quote?.source : quote?.source,
+        removable: !CORE_WATCHLIST_CODES.includes(upper),
+      };
+    });
+  }, [
+    trackedCodes,
+    activeSymbol,
+    spot,
+    prevClose,
+    indiaVix,
+    pcr,
+    chain,
+    instrumentMap,
+    liveQuotesBySymbol,
+    feedMode,
+  ]);
+
+  const badge = formatSourceLabel(feedMode, liveStatus);
+
+  const handleAddSymbol = () => {
+    const clean = addCode.trim().toUpperCase();
+    if (!clean) return;
+    setTrackedCodes((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+  };
+
+  const handleTriggerRefresh = () => {
+    if (!onRefresh) return;
+    setIsRefreshing(true);
+    onRefresh();
+    window.setTimeout(() => setIsRefreshing(false), 700);
+  };
+
   return (
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs">
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
         <div>
-          <h2 className="font-display text-sm font-bold text-slate-900">
-            Index &amp; Volatility Watchlist
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="font-display text-sm font-bold text-slate-900">
+              Index, VIX &amp; F&amp;O Watchlist
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
+                badge.isLive
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+              }`}
+            >
+              <Radio className="h-2.5 w-2.5" />
+              {badge.label}
+            </span>
+          </div>
           <p className="text-xs text-slate-500">
-            Click any index to inspect its option chain.
+            Synced live with Option Chain spot, PCR, ATM IV &amp; backend index/VIX quotes.
           </p>
         </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {addableOptions.length > 0 && (
+            <div className="flex items-center gap-1">
+              <select
+                aria-label="Add symbol to watchlist"
+                value={
+                  addableOptions.some((o) => o.symbol === addCode)
+                    ? addCode
+                    : addableOptions[0].symbol
+                }
+                onChange={(e) => setAddCode(e.target.value)}
+                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+              >
+                {addableOptions.map((inst) => (
+                  <option key={inst.symbol} value={inst.symbol}>
+                    {inst.symbol}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleAddSymbol}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Track</span>
+              </button>
+            </div>
+          )}
+
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={handleTriggerRefresh}
+              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>Sync Quotes</span>
+            </button>
+          )}
+        </div>
       </div>
+
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
-              <th className="px-4 py-2.5 text-left font-semibold">Index</th>
+              <th className="px-4 py-2.5 text-left font-semibold">Symbol</th>
               <th className="px-4 py-2.5 text-right font-semibold">Spot Price</th>
               <th className="px-4 py-2.5 text-right font-semibold">Change</th>
               <th className="px-4 py-2.5 text-right font-semibold">ATM IV</th>
@@ -45,12 +380,25 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ onSelectSymbol }) 
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200/80 font-mono">
-            {WATCHLIST_ROWS.map((item) => {
+            {rows.map((item) => {
               const isPos = item.chg >= 0;
               return (
-                <tr key={item.code} className="hover:bg-slate-50">
+                <tr
+                  key={item.code}
+                  className={`hover:bg-slate-50 ${item.isActive ? 'bg-blue-50/35' : ''}`}
+                >
                   <td className="px-4 py-3 font-sans">
-                    <div className="font-semibold text-slate-900">{item.symbol}</div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-slate-900">{item.name}</span>
+                      {item.isActive && (
+                        <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                          ACTIVE
+                        </span>
+                      )}
+                      {item.isSynced && !item.isActive && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="Live synced quote" />
+                      )}
+                    </div>
                     <div className="text-[11px] text-slate-500">{item.code}</div>
                   </td>
                   <td className="px-4 py-3 text-right font-semibold text-slate-900">
@@ -72,15 +420,29 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ onSelectSymbol }) 
                     {item.pcr > 0 ? item.pcr.toFixed(2) : '—'}
                   </td>
                   <td className="px-4 py-3 text-right font-sans">
-                    {item.code !== 'INDIAVIX' && (
-                      <button
-                        type="button"
-                        onClick={() => onSelectSymbol(item.code)}
-                        className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
-                      >
-                        Open Chain
-                      </button>
-                    )}
+                    <div className="inline-flex items-center gap-1.5">
+                      {item.code !== 'INDIAVIX' && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectSymbol(item.code)}
+                          className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                          Open Chain
+                        </button>
+                      )}
+                      {item.removable && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTrackedCodes((prev) => prev.filter((c) => c !== item.code))
+                          }
+                          aria-label={`Remove ${item.code} from watchlist`}
+                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );
@@ -94,38 +456,134 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ onSelectSymbol }) 
 
 interface PositionsViewProps {
   legs: StrategyLeg[];
+  activeSymbol: string;
+  activeExpiryId: string;
   chain: OptionChainRow[];
+  liveChainsByKey: Record<string, LiveChainSnapshot>;
+  liveQuotesBySymbol: Record<string, LiveQuoteSnapshot>;
+  feedMode: FeedMode;
+  liveStatus: LiveConnectionStatus;
+  onRefresh?: () => void;
   onGoAnalyse: () => void;
 }
 
 export const PositionsView: React.FC<PositionsViewProps> = ({
   legs,
+  activeSymbol,
+  activeExpiryId,
   chain,
+  liveChainsByKey,
+  liveQuotesBySymbol,
+  feedMode,
+  liveStatus,
+  onRefresh,
   onGoAnalyse,
 }) => {
-  const activeLegs = legs.filter((l) => l.enabled);
+  const activeLegs = useMemo(() => legs.filter((l) => l.enabled), [legs]);
+
+  const enrichedLegs = useMemo(() => {
+    let totalMtm = 0;
+    const rows = activeLegs.map((leg) => {
+      const resolved = resolveLiveContractLtp({
+        symbol: leg.symbol,
+        expiry: leg.expiry,
+        strike: leg.strike,
+        type: leg.type,
+        fallbackPrice: leg.entryPrice,
+        activeSymbol,
+        activeExpiryId,
+        activeChain: chain,
+        liveChainsByKey,
+      });
+      const qty = leg.lots * getLotSize(leg.symbol);
+      const sign = leg.side === 'BUY' ? 1 : -1;
+      const mtm = sign * (resolved.ltp - leg.entryPrice) * qty;
+      totalMtm += mtm;
+      const underlyingSpot =
+        leg.symbol.trim().toUpperCase() === activeSymbol.trim().toUpperCase()
+          ? undefined
+          : liveQuotesBySymbol[leg.symbol.trim().toUpperCase()]?.spot;
+
+      return {
+        leg,
+        ltp: resolved.ltp,
+        isLiveMatched: resolved.isLiveMatched,
+        qty,
+        mtm,
+        underlyingSpot,
+      };
+    });
+
+    return { rows, totalMtm };
+  }, [
+    activeLegs,
+    activeSymbol,
+    activeExpiryId,
+    chain,
+    liveChainsByKey,
+    liveQuotesBySymbol,
+  ]);
+
+  const badge = formatSourceLabel(feedMode, liveStatus);
 
   return (
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs">
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
         <div>
-          <h2 className="font-display text-sm font-bold text-slate-900">
-            Simulated Open Positions
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="font-display text-sm font-bold text-slate-900">
+              Simulated Open Positions
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
+                badge.isLive
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+              }`}
+            >
+              <Radio className="h-2.5 w-2.5" />
+              {badge.label}
+            </span>
+          </div>
           <p className="text-xs text-slate-500">
-            Synchronized with your active Strategy Builder legs.
+            Synchronized by exact symbol, expiry &amp; strike with your live Option Chain feed.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onGoAnalyse}
-          className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-        >
-          Analyse Payoff
-        </button>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {enrichedLegs.rows.length > 0 && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
+              <span className="text-slate-500">Total MTM: </span>
+              <span
+                className={`font-mono font-bold ${
+                  enrichedLegs.totalMtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                }`}
+              >
+                {formatSignedINR(enrichedLegs.totalMtm, 2)}
+              </span>
+            </div>
+          )}
+          {onRefresh && enrichedLegs.rows.length > 0 && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Sync LTP</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onGoAnalyse}
+            className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            Analyse Payoff
+          </button>
+        </div>
       </div>
 
-      {activeLegs.length === 0 ? (
+      {enrichedLegs.rows.length === 0 ? (
         <div className="py-12 text-center text-xs text-slate-500">
           No open positions. Add legs from the Option Chain to track live MTM.
         </div>
@@ -138,26 +596,28 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                 <th className="px-4 py-2.5 text-center font-semibold">Side</th>
                 <th className="px-4 py-2.5 text-right font-semibold">Qty</th>
                 <th className="px-4 py-2.5 text-right font-semibold">Avg Price</th>
-                <th className="px-4 py-2.5 text-right font-semibold">LTP</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Live LTP</th>
                 <th className="px-4 py-2.5 text-right font-semibold">Unrealized MTM</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 font-mono">
-              {activeLegs.map((leg) => {
-                const row = chain.find((r) => r.strike === leg.strike);
-                const ltp = row
-                  ? leg.type === 'CE'
-                    ? row.call.ltp
-                    : row.put.ltp
-                  : leg.entryPrice;
-                const qty = leg.lots * getLotSize(leg.symbol);
-                const sign = leg.side === 'BUY' ? 1 : -1;
-                const mtm = sign * (ltp - leg.entryPrice) * qty;
-
-                return (
+              {enrichedLegs.rows.map(
+                ({ leg, ltp, isLiveMatched, qty, mtm, underlyingSpot }) => (
                   <tr key={leg.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-2.5 font-sans font-semibold text-slate-900">
-                      {leg.symbol} {leg.strike} {leg.type}
+                    <td className="px-4 py-2.5 font-sans">
+                      <div className="flex items-center gap-2 font-semibold text-slate-900">
+                        <span>
+                          {leg.symbol} {leg.strike} {leg.type}
+                        </span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                          {leg.expiry}
+                        </span>
+                      </div>
+                      {underlyingSpot !== undefined && (
+                        <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+                          Spot: {formatNiftyPrice(underlyingSpot)}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-center font-sans">
                       <span
@@ -177,18 +637,27 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                       ₹{leg.entryPrice.toFixed(2)}
                     </td>
                     <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
-                      ₹{ltp.toFixed(2)}
+                      <span>₹{ltp.toFixed(2)}</span>
+                      <span
+                        className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[9px] font-bold ${
+                          isLiveMatched
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {isLiveMatched ? 'SYNC' : 'ENTRY'}
+                      </span>
                     </td>
                     <td
                       className={`px-4 py-2.5 text-right font-bold ${
                         mtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
                       }`}
                     >
-                      {formatSignedINR(mtm)}
+                      {formatSignedINR(mtm, 2)}
                     </td>
                   </tr>
-                );
-              })}
+                )
+              )}
             </tbody>
           </table>
         </div>
@@ -199,30 +668,116 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
 
 interface OrdersViewProps {
   orders: OrderRecord[];
+  activeSymbol: string;
+  activeExpiryId: string;
+  chain: OptionChainRow[];
+  liveChainsByKey: Record<string, LiveChainSnapshot>;
+  feedMode: FeedMode;
+  liveStatus: LiveConnectionStatus;
+  onRefresh?: () => void;
   onClearOrders: () => void;
 }
 
-export const OrdersView: React.FC<OrdersViewProps> = ({ orders, onClearOrders }) => {
+export const OrdersView: React.FC<OrdersViewProps> = ({
+  orders,
+  activeSymbol,
+  activeExpiryId,
+  chain,
+  liveChainsByKey,
+  feedMode,
+  liveStatus,
+  onRefresh,
+  onClearOrders,
+}) => {
+  const enrichedOrders = useMemo(() => {
+    let totalMtm = 0;
+    const rows = orders.map((ord) => {
+      const resolved = resolveLiveContractLtp({
+        symbol: ord.symbol,
+        expiry: ord.expiry,
+        strike: ord.strike,
+        type: ord.type,
+        fallbackPrice: ord.price,
+        activeSymbol,
+        activeExpiryId,
+        activeChain: chain,
+        liveChainsByKey,
+      });
+      const qty = ord.lots * getLotSize(ord.symbol);
+      const sign = ord.side === 'BUY' ? 1 : -1;
+      const mtm = sign * (resolved.ltp - ord.price) * qty;
+      totalMtm += mtm;
+
+      return {
+        ord,
+        liveLtp: resolved.ltp,
+        isLiveMatched: resolved.isLiveMatched,
+        qty,
+        mtm,
+      };
+    });
+    return { rows, totalMtm };
+  }, [orders, activeSymbol, activeExpiryId, chain, liveChainsByKey]);
+
+  const badge = formatSourceLabel(feedMode, liveStatus);
+
   return (
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs">
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
         <div>
-          <h2 className="font-display text-sm font-bold text-slate-900">
-            Session Order Book
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="font-display text-sm font-bold text-slate-900">
+              Session Order Book
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
+                badge.isLive
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+              }`}
+            >
+              <Radio className="h-2.5 w-2.5" />
+              {badge.label}
+            </span>
+          </div>
           <p className="text-xs text-slate-500">
-            Simulated legs added via one-click B/S actions in the Option Chain.
+            Simulated trades executed from Option Chain with real-time LTP &amp; post-execution MTM tracking.
           </p>
         </div>
-        {orders.length > 0 && (
-          <button
-            type="button"
-            onClick={onClearOrders}
-            className="text-xs font-semibold text-rose-600 hover:underline"
-          >
-            Clear Log
-          </button>
-        )}
+
+        <div className="flex flex-wrap items-center gap-3">
+          {orders.length > 0 && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
+              <span className="text-slate-500">Live Order MTM: </span>
+              <span
+                className={`font-mono font-bold ${
+                  enrichedOrders.totalMtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                }`}
+              >
+                {formatSignedINR(enrichedOrders.totalMtm, 2)}
+              </span>
+            </div>
+          )}
+          {onRefresh && orders.length > 0 && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Sync LTP</span>
+            </button>
+          )}
+          {orders.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearOrders}
+              className="text-xs font-semibold text-rose-600 hover:underline"
+            >
+              Clear Log
+            </button>
+          )}
+        </div>
       </div>
 
       {orders.length === 0 ? (
@@ -238,16 +793,25 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ orders, onClearOrders })
                 <th className="px-4 py-2.5 text-left font-semibold">Instrument</th>
                 <th className="px-4 py-2.5 text-center font-semibold">Side</th>
                 <th className="px-4 py-2.5 text-right font-semibold">Lots (Qty)</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Price</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Exec Price</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Live LTP</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Live MTM</th>
                 <th className="px-4 py-2.5 text-right font-semibold">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 font-mono">
-              {orders.map((ord) => (
+              {enrichedOrders.rows.map(({ ord, liveLtp, isLiveMatched, qty, mtm }) => (
                 <tr key={ord.id} className="hover:bg-slate-50">
                   <td className="px-4 py-2.5 text-slate-500">{ord.timestamp}</td>
                   <td className="px-4 py-2.5 font-sans font-semibold text-slate-900">
-                    {ord.symbol} {ord.strike} {ord.type}
+                    <span>
+                      {ord.symbol} {ord.strike} {ord.type}
+                    </span>
+                    {ord.expiry && (
+                      <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                        {ord.expiry}
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-2.5 text-center font-sans">
                     <span
@@ -261,10 +825,29 @@ export const OrdersView: React.FC<OrdersViewProps> = ({ orders, onClearOrders })
                     </span>
                   </td>
                   <td className="px-4 py-2.5 text-right text-slate-700">
-                    {ord.lots}L ({ord.lots * getLotSize(ord.symbol)})
+                    {ord.lots}L ({qty})
                   </td>
-                  <td className="px-4 py-2.5 text-right text-slate-900">
+                  <td className="px-4 py-2.5 text-right text-slate-700">
                     ₹{ord.price.toFixed(2)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
+                    <span>₹{liveLtp.toFixed(2)}</span>
+                    <span
+                      className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[9px] font-bold ${
+                        isLiveMatched
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {isLiveMatched ? 'SYNC' : 'EXEC'}
+                    </span>
+                  </td>
+                  <td
+                    className={`px-4 py-2.5 text-right font-bold ${
+                      mtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                    }`}
+                  >
+                    {formatSignedINR(mtm, 2)}
                   </td>
                   <td className="px-4 py-2.5 text-right font-sans font-semibold text-emerald-600">
                     {ord.status}

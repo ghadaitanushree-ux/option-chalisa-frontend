@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -20,12 +20,15 @@ import {
 import {
   DraftPortfolio,
   ExpiryOption,
+  LiveChainSnapshot,
   OptionChainRow,
+  OptionType,
   OrderRecord,
   StrategyLeg,
   StrategyMetrics,
   StrategyPresetKey,
 } from '../types/options';
+import { normalizeExpiryToIso } from '../utils/feedParser';
 import {
   computeStrategyMetrics,
   getLotSize,
@@ -36,6 +39,61 @@ import {
   generateEasyOptionsStrategies,
   generateWizardStrategies,
 } from '../utils/tradeGenerators';
+
+function resolveLiveOptionLtp(params: {
+  symbol: string;
+  expiry?: string;
+  strike: number;
+  type: OptionType;
+  fallbackPrice: number;
+  activeSymbol: string;
+  activeExpiryId: string;
+  activeChain: OptionChainRow[];
+  liveChainsByKey?: Record<string, LiveChainSnapshot>;
+}): { ltp: number; isLiveMatched: boolean } {
+  const targetSym = params.symbol.trim().toUpperCase();
+  const activeSym = params.activeSymbol.trim().toUpperCase();
+  const targetExpIso = params.expiry ? normalizeExpiryToIso(params.expiry) : '';
+  const activeExpIso = params.activeExpiryId
+    ? normalizeExpiryToIso(params.activeExpiryId)
+    : '';
+
+  const pickRowLtp = (rows: OptionChainRow[]): number | null => {
+    const row = rows.find((r) => r.strike === params.strike);
+    if (!row) return null;
+    const val = params.type === 'CE' ? row.call.ltp : row.put.ltp;
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  };
+
+  if (
+    targetSym === activeSym &&
+    (!targetExpIso || !activeExpIso || targetExpIso === activeExpIso)
+  ) {
+    const activeVal = pickRowLtp(params.activeChain);
+    if (activeVal !== null) return { ltp: activeVal, isLiveMatched: true };
+  }
+
+  const cache = params.liveChainsByKey || {};
+  if (targetExpIso) {
+    const exactSnap = cache[`${targetSym}::${targetExpIso}`];
+    if (exactSnap && exactSnap.chain.length > 0) {
+      const snapVal = pickRowLtp(exactSnap.chain);
+      if (snapVal !== null) return { ltp: snapVal, isLiveMatched: true };
+    }
+  }
+
+  const latestSnap = cache[`${targetSym}::LATEST`];
+  if (
+    latestSnap &&
+    latestSnap.chain.length > 0 &&
+    (!targetExpIso || normalizeExpiryToIso(latestSnap.expiry) === targetExpIso)
+  ) {
+    const snapVal = pickRowLtp(latestSnap.chain);
+    if (snapVal !== null) return { ltp: snapVal, isLiveMatched: true };
+  }
+
+  return { ltp: params.fallbackPrice, isLiveMatched: false };
+}
 
 interface TradeCardsProps {
   trades: SuggestedTrade[];
@@ -243,6 +301,14 @@ export const StrategyWizardView: React.FC<StrategyWizardViewProps> = ({
   );
   const [targetExpiryId, setTargetExpiryId] = useState<string>(selectedExpiryId);
 
+  useEffect(() => {
+    setTargetSpot(Math.round((spot * 1.01) / 10) * 10);
+  }, [symbol]);
+
+  useEffect(() => {
+    setTargetExpiryId(selectedExpiryId);
+  }, [symbol, selectedExpiryId]);
+
   const targetExpiry =
     expiries.find((e) => e.id === targetExpiryId) || expiries[0];
 
@@ -398,9 +464,17 @@ export const ExpiryTradesView: React.FC<ExpiryTradesViewProps> = ({
   onLoadStrategy,
   onSaveDraft,
 }) => {
+  const sliderStep = spot < 500 ? 5 : spot < 2000 ? 10 : spot < 10000 ? 25 : 50;
   const [predictedClose, setPredictedClose] = useState<number>(
-    maxPain > 0 ? maxPain : Math.round(spot / 50) * 50
+    maxPain > 0 ? maxPain : Math.round(spot / sliderStep) * sliderStep
   );
+
+  useEffect(() => {
+    setPredictedClose(
+      maxPain > 0 ? maxPain : Math.round(spot / sliderStep) * sliderStep
+    );
+  }, [symbol, maxPain]);
+
   const expiry =
     expiries.find((e) => e.id === selectedExpiryId) || expiries[0];
 
@@ -444,7 +518,7 @@ export const ExpiryTradesView: React.FC<ExpiryTradesViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setPredictedClose(Math.round(spot / 50) * 50)}
+              onClick={() => setPredictedClose(Math.round(spot / sliderStep) * sliderStep)}
               className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
             >
               Pin ATM
@@ -463,7 +537,7 @@ export const ExpiryTradesView: React.FC<ExpiryTradesViewProps> = ({
             type="range"
             min={Math.round(spot * 0.96)}
             max={Math.round(spot * 1.04)}
-            step={50}
+            step={sliderStep}
             value={predictedClose}
             onChange={(e) => setPredictedClose(Number(e.target.value))}
             className="terminal-slider mt-2 w-full"
@@ -613,6 +687,7 @@ interface DraftPortfoliosViewProps {
   symbol: string;
   spot: number;
   chain: OptionChainRow[];
+  liveChainsByKey?: Record<string, LiveChainSnapshot>;
   expiries: ExpiryOption[];
   selectedExpiry: ExpiryOption;
   currentLegs: StrategyLeg[];
@@ -627,6 +702,7 @@ export const DraftPortfoliosView: React.FC<DraftPortfoliosViewProps> = ({
   symbol,
   spot,
   chain,
+  liveChainsByKey,
   expiries,
   selectedExpiry,
   currentLegs,
@@ -713,22 +789,42 @@ export const DraftPortfoliosView: React.FC<DraftPortfoliosViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {drafts.map((draft) => {
+            const draftSymUpper = draft.symbol.trim().toUpperCase();
+            const firstExpIso = draft.legs[0]?.expiry
+              ? normalizeExpiryToIso(draft.legs[0].expiry)
+              : '';
+            const cachedDraftChain =
+              draftSymUpper !== symbol.trim().toUpperCase()
+                ? (firstExpIso &&
+                    liveChainsByKey?.[`${draftSymUpper}::${firstExpIso}`]) ||
+                  liveChainsByKey?.[`${draftSymUpper}::LATEST`]
+                : undefined;
+
+            const metricsChain = cachedDraftChain?.chain ?? chain;
+            const metricsSpot = cachedDraftChain?.spot ?? spot;
+
             const metrics = computeStrategyMetrics(
               draft.legs,
-              chain,
-              spot,
+              metricsChain,
+              metricsSpot,
               selectedExpiry.daysToExpiry,
               expiries
             );
 
             let liveMtm = 0;
             const legRows = draft.legs.map((leg) => {
-              const row = chain.find((r) => r.strike === leg.strike);
-              const ltp = row
-                ? leg.type === 'CE'
-                  ? row.call.ltp
-                  : row.put.ltp
-                : leg.entryPrice;
+              const resolved = resolveLiveOptionLtp({
+                symbol: leg.symbol,
+                expiry: leg.expiry,
+                strike: leg.strike,
+                type: leg.type,
+                fallbackPrice: leg.entryPrice,
+                activeSymbol: symbol,
+                activeExpiryId: selectedExpiry.id,
+                activeChain: chain,
+                liveChainsByKey,
+              });
+              const ltp = resolved.ltp;
               const qty = leg.lots * getLotSize(leg.symbol);
               const sign = leg.side === 'BUY' ? 1 : -1;
               const mtm = sign * (ltp - leg.entryPrice) * qty;
@@ -1164,7 +1260,9 @@ export const LearnOptionsView: React.FC<LearnOptionsViewProps> = ({
 
 interface VerifiedPnlViewProps {
   symbol: string;
+  activeExpiryId?: string;
   chain: OptionChainRow[];
+  liveChainsByKey?: Record<string, LiveChainSnapshot>;
   legs: StrategyLeg[];
   orders: OrderRecord[];
 }
@@ -1180,7 +1278,9 @@ interface VerifiedPositionRow {
 
 export const VerifiedPnlView: React.FC<VerifiedPnlViewProps> = ({
   symbol,
+  activeExpiryId = '',
   chain,
+  liveChainsByKey,
   legs,
   orders,
 }) => {
@@ -1188,10 +1288,73 @@ export const VerifiedPnlView: React.FC<VerifiedPnlViewProps> = ({
   const [publicOnly, setPublicOnly] = useState(true);
 
   const groupedSymbols = useMemo(() => {
-    const groups: Array<{
-      underlying: string;
-      rows: VerifiedPositionRow[];
-    }> = [
+    const activeLegs = legs.filter((l) => l.enabled);
+
+    if (activeLegs.length > 0 || orders.length > 0) {
+      const byUnderlying = new Map<string, VerifiedPositionRow[]>();
+
+      for (const leg of activeLegs) {
+        const sym = leg.symbol.trim().toUpperCase();
+        const resolved = resolveLiveOptionLtp({
+          symbol: sym,
+          expiry: leg.expiry,
+          strike: leg.strike,
+          type: leg.type,
+          fallbackPrice: leg.entryPrice,
+          activeSymbol: symbol,
+          activeExpiryId,
+          activeChain: chain,
+          liveChainsByKey,
+        });
+        const qty = leg.lots * getLotSize(sym) * (leg.side === 'BUY' ? 1 : -1);
+        const unbooked = (resolved.ltp - leg.entryPrice) * qty;
+        const list = byUnderlying.get(sym) ?? [];
+        list.push({
+          instrument: `${sym} ${leg.strike} ${leg.type} (Open)`,
+          qty,
+          avg: leg.entryPrice,
+          ltp: resolved.ltp,
+          booked: 0,
+          unbooked: Number(unbooked.toFixed(2)),
+        });
+        byUnderlying.set(sym, list);
+      }
+
+      for (const ord of orders) {
+        const sym = ord.symbol.trim().toUpperCase();
+        const resolved = resolveLiveOptionLtp({
+          symbol: sym,
+          expiry: ord.expiry,
+          strike: ord.strike,
+          type: ord.type,
+          fallbackPrice: ord.price,
+          activeSymbol: symbol,
+          activeExpiryId,
+          activeChain: chain,
+          liveChainsByKey,
+        });
+        const qty = ord.lots * getLotSize(sym) * (ord.side === 'BUY' ? 1 : -1);
+        const unbooked = (resolved.ltp - ord.price) * qty;
+        const list = byUnderlying.get(sym) ?? [];
+        list.push({
+          instrument: `${sym} ${ord.strike} ${ord.type} (${ord.timestamp})`,
+          qty,
+          avg: ord.price,
+          ltp: resolved.ltp,
+          booked: 0,
+          unbooked: Number(unbooked.toFixed(2)),
+        });
+        byUnderlying.set(sym, list);
+      }
+
+      return Array.from(byUnderlying.entries()).map(([underlying, rows]) => ({
+        underlying,
+        rows,
+      }));
+    }
+
+    // Fallback showcase when session has no legs or executed orders yet
+    return [
       {
         underlying: 'NIFTY',
         rows: [
@@ -1226,53 +1389,8 @@ export const VerifiedPnlView: React.FC<VerifiedPnlViewProps> = ({
           },
         ],
       },
-      {
-        underlying: 'FINNIFTY',
-        rows: [
-          {
-            instrument: 'FINNIFTY 23900 PE',
-            qty: 65,
-            avg: 94.2,
-            ltp: 86.1,
-            booked: 1840.0,
-            unbooked: -526.5,
-          },
-        ],
-      },
     ];
-
-    // Append active Strategy / Basket legs dynamically so live user trades reflect immediately
-    const activeLegs = legs.filter((l) => l.enabled);
-    if (activeLegs.length > 0) {
-      const liveRows: VerifiedPositionRow[] = activeLegs.map((leg) => {
-        const row = chain.find((r) => r.strike === leg.strike);
-        const liveLtp = row
-          ? leg.type === 'CE'
-            ? row.call.ltp
-            : row.put.ltp
-          : leg.entryPrice;
-        const qty = leg.lots * getLotSize(leg.symbol) * (leg.side === 'BUY' ? 1 : -1);
-        const unbooked = (liveLtp - leg.entryPrice) * qty;
-        return {
-          instrument: `${leg.symbol} ${leg.strike} ${leg.type}`,
-          qty,
-          avg: leg.entryPrice,
-          ltp: liveLtp,
-          booked: 0,
-          unbooked: Number(unbooked.toFixed(2)),
-        };
-      });
-
-      const targetGroup = groups.find((g) => g.underlying === symbol);
-      if (targetGroup) {
-        targetGroup.rows = [...liveRows, ...targetGroup.rows];
-      } else {
-        groups.unshift({ underlying: symbol, rows: liveRows });
-      }
-    }
-
-    return groups;
-  }, [chain, legs, symbol]);
+  }, [chain, activeExpiryId, liveChainsByKey, legs, orders, symbol]);
 
   const totals = useMemo(() => {
     let booked = 0;

@@ -60,7 +60,9 @@ import {
   FeedConfig,
   FeedMode,
   HighlightedStrikeTarget,
+  LiveChainSnapshot,
   LiveConnectionStatus,
+  LiveQuoteSnapshot,
   NavTabKey,
   OiAlertConfig,
   OiDropAlert,
@@ -84,6 +86,7 @@ import {
   parseBackendExpiries,
   parseIncomingFeedPayload,
 } from './utils/feedParser';
+import { parseBackendCandlesResponse } from './utils/chartEngine';
 import {
   DEFAULT_OI_ALERT_CONFIG,
   NseMarketStatus,
@@ -276,6 +279,13 @@ export default function App() {
     getNseMarketStatus()
   );
 
+  const [liveQuotesBySymbol, setLiveQuotesBySymbol] = useState<
+    Record<string, LiveQuoteSnapshot>
+  >({});
+  const [liveChainsByKey, setLiveChainsByKey] = useState<
+    Record<string, LiveChainSnapshot>
+  >({});
+
   const wsRef = useRef<WebSocket | null>(null);
   const oiWsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -294,6 +304,14 @@ export default function App() {
   const selectedExpiryRef = useRef(selectedExpiry);
   const symbolRef = useRef(symbol);
   const marketRef = useRef(market);
+  const liveQuotesRef = useRef(liveQuotesBySymbol);
+  const activeTabRef = useRef(activeTab);
+  const tradeSubToolRef = useRef(tradeSubTool);
+  const analyseSubToolRef = useRef(analyseSubTool);
+  const legsRef = useRef(legs);
+  const ordersRef = useRef(orders);
+  const draftPortfoliosRef = useRef(draftPortfolios);
+  const fnoInstrumentsRef = useRef(fnoInstruments);
 
   oiAlertConfigRef.current = oiAlertConfig;
   isOiDrawerOpenRef.current = isOiDrawerOpen;
@@ -303,6 +321,14 @@ export default function App() {
   selectedExpiryRef.current = selectedExpiry;
   symbolRef.current = symbol;
   marketRef.current = market;
+  liveQuotesRef.current = liveQuotesBySymbol;
+  activeTabRef.current = activeTab;
+  tradeSubToolRef.current = tradeSubTool;
+  analyseSubToolRef.current = analyseSubTool;
+  legsRef.current = legs;
+  ordersRef.current = orders;
+  draftPortfoliosRef.current = draftPortfolios;
+  fnoInstrumentsRef.current = fnoInstruments;
 
   const upstoxConnected = Boolean(upstoxToken.trim() || feedConfig.apiToken.trim());
 
@@ -429,6 +455,136 @@ export default function App() {
     [legs, chain, spot, selectedExpiry.daysToExpiry, expiries]
   );
 
+  const syncLiveCachesFromFeed = useCallback(
+    (params: {
+      sym: string;
+      expiryIso?: string;
+      spot: number;
+      prevClose: number;
+      futPrice: number;
+      indiaVix?: number;
+      ivp?: number;
+      pcr?: number;
+      maxPain?: number;
+      chain: OptionChainRow[];
+      source?: string;
+    }) => {
+      const symUpper = params.sym.trim().toUpperCase();
+      if (!symUpper || !(params.spot > 0)) return;
+
+      const now = Date.now();
+      const atm = getATMStrike(params.spot, params.chain);
+      const atmRow = params.chain.find((r) => r.strike === atm);
+      const atmIvs = atmRow
+        ? [atmRow.call.iv, atmRow.put.iv].filter((v) => Number.isFinite(v) && v > 0)
+        : [];
+      const atmIv =
+        atmIvs.length > 0
+          ? Number((atmIvs.reduce((a, b) => a + b, 0) / atmIvs.length).toFixed(2))
+          : liveQuotesRef.current[symUpper]?.atmIv ?? 15.0;
+
+      const computedPcr =
+        params.chain.length > 0
+          ? computeSafePCR(params.chain, params.pcr)
+          : params.pcr ?? liveQuotesRef.current[symUpper]?.pcr ?? 0;
+
+      const computedMaxPain =
+        params.maxPain !== undefined
+          ? params.maxPain
+          : params.chain.length > 0
+          ? calculateMaxPain(params.chain)
+          : liveQuotesRef.current[symUpper]?.maxPain;
+
+      const chg = params.spot - params.prevClose;
+      let totalCallChg = 0;
+      let totalPutChg = 0;
+      for (const row of params.chain) {
+        totalCallChg += row.call.oiChange;
+        totalPutChg += row.put.oiChange;
+      }
+      const oiBuildup =
+        chg >= 0
+          ? totalPutChg >= totalCallChg
+            ? 'Long Buildup'
+            : 'Short Covering'
+          : totalCallChg >= totalPutChg
+          ? 'Short Buildup'
+          : 'Long Unwinding';
+
+      setLiveQuotesBySymbol((prev) => ({
+        ...prev,
+        [symUpper]: {
+          symbol: symUpper,
+          spot: params.spot,
+          prevClose: params.prevClose,
+          futPrice: params.futPrice,
+          indiaVix: params.indiaVix ?? prev[symUpper]?.indiaVix,
+          ivp: params.ivp ?? prev[symUpper]?.ivp,
+          pcr: computedPcr,
+          atmStrike: atm,
+          atmIv,
+          maxPain: computedMaxPain,
+          oiBuildup,
+          source: params.source ?? prev[symUpper]?.source,
+          updatedAt: now,
+        },
+      }));
+
+      if (params.chain.length > 0) {
+        const expIso = params.expiryIso ? normalizeExpiryToIso(params.expiryIso) : '';
+        setLiveChainsByKey((prev) => {
+          const snap: LiveChainSnapshot = {
+            symbol: symUpper,
+            expiry: expIso || 'LATEST',
+            spot: params.spot,
+            prevClose: params.prevClose,
+            chain: params.chain,
+            updatedAt: now,
+          };
+          const next = {
+            ...prev,
+            [`${symUpper}::LATEST`]: snap,
+          };
+          if (expIso) {
+            next[`${symUpper}::${expIso}`] = snap;
+          }
+          return next;
+        });
+      }
+
+      if (symUpper === 'INDIAVIX') {
+        setMarket((prev) => ({
+          ...prev,
+          indiaVix: params.spot,
+        }));
+      } else {
+        setFnoInstruments((prev) => {
+          let changed = false;
+          const next = prev.map((inst) => {
+            if (inst.symbol.toUpperCase() !== symUpper) return inst;
+            if (
+              inst.spot === params.spot &&
+              inst.prevClose === params.prevClose &&
+              inst.futPrice === params.futPrice
+            ) {
+              return inst;
+            }
+            changed = true;
+            return {
+              ...inst,
+              spot: params.spot,
+              prevClose: params.prevClose,
+              futPrice: params.futPrice,
+              ivp: params.ivp ?? inst.ivp,
+            };
+          });
+          return changed ? next : prev;
+        });
+      }
+    },
+    []
+  );
+
   const applyParsedFeed = useCallback(
     (
       rawJson: unknown,
@@ -504,6 +660,46 @@ export default function App() {
         }
       }
 
+      const rawSource =
+        rawJson &&
+        typeof rawJson === 'object' &&
+        typeof (rawJson as Record<string, unknown>).source === 'string'
+          ? String((rawJson as Record<string, unknown>).source)
+          : undefined;
+
+      const resolvedNextSpot = parsed.spot ?? current.spot;
+      const resolvedPrevClose = parsed.prevClose ?? current.prevClose;
+      let resolvedNextFut = parsed.futPrice;
+      if (resolvedNextFut === undefined) {
+        if (parsed.spot !== undefined && current.spot > 0) {
+          const rawBasis = current.futPrice - current.spot;
+          const maxSensibleBasis = parsed.spot * 0.05;
+          const safeBasis =
+            Math.abs(rawBasis) <= maxSensibleBasis ? rawBasis : 0;
+          resolvedNextFut = Number((parsed.spot + safeBasis).toFixed(2));
+        } else {
+          resolvedNextFut = current.futPrice;
+        }
+      }
+      const resolvedNextChain = parsed.chain ?? current.chain;
+      const resolvedExpiryIso = normalizeExpiryToIso(
+        parsed.expiry || selectedExpiryRef.current.id
+      );
+
+      syncLiveCachesFromFeed({
+        sym: expectedSym,
+        expiryIso: resolvedExpiryIso,
+        spot: resolvedNextSpot,
+        prevClose: resolvedPrevClose,
+        futPrice: resolvedNextFut,
+        indiaVix: parsed.indiaVix,
+        ivp: parsed.ivp,
+        pcr: parsed.pcr,
+        maxPain: parsed.maxPain,
+        chain: resolvedNextChain,
+        source: rawSource,
+      });
+
       setMarket((prev) => {
         const nextSpot = parsed.spot ?? prev.spot;
         const nextChain = parsed.chain ?? prev.chain;
@@ -547,7 +743,7 @@ export default function App() {
 
       return { ok: true };
     },
-    [pushOiAlerts]
+    [pushOiAlerts, syncLiveCachesFromFeed]
   );
 
   const activeInstrument = useMemo(
@@ -938,6 +1134,334 @@ export default function App() {
     },
     [applyParsedFeed]
   );
+
+  // Background helper: fetch an option chain snapshot for another symbol/expiry into live caches
+  const fetchExternalOptionChainSnapshot = useCallback(
+    async (cfg: FeedConfig, targetSym: string, expiryInput?: string) => {
+      const symUpper = targetSym.trim().toUpperCase();
+      if (!symUpper || symUpper === 'INDIAVIX') return;
+      const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
+      if (!cleanBase) return;
+      const headers = buildBackendHeaders(cfg.apiToken);
+      const normExp = expiryInput ? normalizeExpiryToIso(expiryInput) : '';
+      const query = normExp
+        ? `symbol=${encodeURIComponent(symUpper)}&expiry=${encodeURIComponent(normExp)}`
+        : `symbol=${encodeURIComponent(symUpper)}`;
+
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch(`${cleanBase}/api/option-chain?${query}`, {
+          headers,
+          signal: controller.signal,
+        });
+        window.clearTimeout(timeoutId);
+        if (!res.ok) return;
+        const json = await res.json();
+        const inst =
+          fnoInstrumentsRef.current.find((i) => i.symbol === symUpper) ||
+          getBuiltinInstrument(symUpper);
+        const parsed = parseIncomingFeedPayload(
+          json,
+          [],
+          inst?.spot ?? 1500,
+          7,
+          true
+        );
+        if (!parsed) return;
+
+        const rawSource =
+          json &&
+          typeof json === 'object' &&
+          typeof (json as Record<string, unknown>).source === 'string'
+            ? String((json as Record<string, unknown>).source)
+            : undefined;
+        const resolvedSpot = parsed.spot ?? inst?.spot ?? 1500;
+        const resolvedPrev = parsed.prevClose ?? inst?.prevClose ?? resolvedSpot;
+        const resolvedFut =
+          parsed.futPrice ?? inst?.futPrice ?? Number((resolvedSpot * 1.002).toFixed(2));
+        const resolvedExp = normalizeExpiryToIso(parsed.expiry || normExp);
+
+        syncLiveCachesFromFeed({
+          sym: symUpper,
+          expiryIso: resolvedExp || normExp,
+          spot: resolvedSpot,
+          prevClose: resolvedPrev,
+          futPrice: resolvedFut,
+          indiaVix: parsed.indiaVix,
+          ivp: parsed.ivp,
+          pcr: parsed.pcr,
+          maxPain: parsed.maxPain,
+          chain: parsed.chain ?? [],
+          source: rawSource,
+        });
+      } catch {
+        window.clearTimeout(timeoutId);
+      }
+    },
+    [syncLiveCachesFromFeed]
+  );
+
+  // Background helper: fetch lightweight 1D candles for any F&O symbol or INDIAVIX
+  const fetchLiveCandleQuote = useCallback(
+    async (cfg: FeedConfig, targetSym: string) => {
+      const symUpper = targetSym.trim().toUpperCase();
+      if (!symUpper) return;
+      const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
+      if (!cleanBase) return;
+      const headers = buildBackendHeaders(cfg.apiToken);
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 3500);
+
+      try {
+        const res = await fetch(
+          `${cleanBase}/api/candles?symbol=${encodeURIComponent(
+            symUpper
+          )}&instrument=SPOT&interval=1D`,
+          { headers, signal: controller.signal }
+        );
+        window.clearTimeout(timeoutId);
+        if (!res.ok) return;
+        const json = await res.json();
+        const parsedCandles = parseBackendCandlesResponse(json, '1D');
+        const root =
+          json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
+        const rawSource =
+          typeof root.source === 'string' ? root.source : undefined;
+
+        const bars = parsedCandles.bars;
+        const lastBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
+        const prevBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
+
+        const spotVal = lastBar?.close ?? Number(root.spot ?? root.last_price ?? 0);
+        if (!(spotVal > 0)) return;
+        const existingQuote = liveQuotesRef.current[symUpper];
+        const inst =
+          symUpper === 'INDIAVIX'
+            ? undefined
+            : fnoInstrumentsRef.current.find((i) => i.symbol === symUpper) ||
+              getBuiltinInstrument(symUpper);
+
+        const prevCloseVal =
+          prevBar?.close ??
+          lastBar?.open ??
+          inst?.prevClose ??
+          existingQuote?.prevClose ??
+          spotVal;
+        const futVal =
+          existingQuote?.futPrice ??
+          (inst?.futPrice && inst.spot > 0
+            ? Number((spotVal + (inst.futPrice - inst.spot)).toFixed(2))
+            : Number((spotVal * 1.002).toFixed(2)));
+
+        syncLiveCachesFromFeed({
+          sym: symUpper,
+          spot: Number(spotVal.toFixed(2)),
+          prevClose: Number(prevCloseVal.toFixed(2)),
+          futPrice: futVal,
+          pcr: existingQuote?.pcr,
+          maxPain: existingQuote?.maxPain,
+          chain: [],
+          source: rawSource,
+        });
+      } catch {
+        window.clearTimeout(timeoutId);
+      }
+    },
+    [syncLiveCachesFromFeed]
+  );
+
+  const syncSymbolsBatch = useCallback(
+    async (targetSymbols: string[], force = false) => {
+      if (feedModeRef.current !== 'LIVE') return;
+      const cfg = feedConfigRef.current;
+      const now = Date.now();
+      const activeUpper = symbolRef.current.trim().toUpperCase();
+
+      const unique = Array.from(
+        new Set(targetSymbols.map((s) => s.trim().toUpperCase()).filter(Boolean))
+      ).filter((symUpper) => {
+        if (symUpper === activeUpper) return false;
+        if (force) return true;
+        const existing = liveQuotesRef.current[symUpper];
+        return !existing || now - existing.updatedAt > 10_000;
+      });
+
+      if (unique.length === 0) return;
+
+      const batchSize = 5;
+      for (let i = 0; i < unique.length; i += batchSize) {
+        if (feedModeRef.current !== 'LIVE') break;
+        const chunk = unique.slice(i, i + batchSize);
+        await Promise.all(
+          chunk.map((symUpper) => {
+            if (['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX'].includes(symUpper)) {
+              return fetchExternalOptionChainSnapshot(cfg, symUpper);
+            }
+            return fetchLiveCandleQuote(cfg, symUpper);
+          })
+        );
+      }
+    },
+    [fetchExternalOptionChainSnapshot, fetchLiveCandleQuote]
+  );
+
+  const refreshWatchlistLive = useCallback(
+    (force = true) => {
+      if (feedModeRef.current !== 'LIVE') return;
+      const cfg = feedConfigRef.current;
+      void fetchLiveCandleQuote(cfg, 'INDIAVIX');
+
+      let extraCodes: string[] = [];
+      try {
+        const saved = window.localStorage.getItem('option_chalisa_watchlist_symbols_v1');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            extraCodes = parsed.map((s) => String(s || '').trim().toUpperCase());
+          }
+        }
+      } catch {
+        // ignore storage read error
+      }
+
+      const targets = Array.from(
+        new Set([
+          'NIFTY',
+          'BANKNIFTY',
+          'FINNIFTY',
+          'MIDCPNIFTY',
+          ...extraCodes.filter((c) => c && c !== 'INDIAVIX'),
+        ])
+      );
+      void syncSymbolsBatch(targets, force);
+    },
+    [fetchLiveCandleQuote, syncSymbolsBatch]
+  );
+
+  const refreshOffActiveContracts = useCallback(() => {
+    if (feedModeRef.current !== 'LIVE') return;
+    const cfg = feedConfigRef.current;
+    const activeSym = symbolRef.current.trim().toUpperCase();
+    const activeExpIso = normalizeExpiryToIso(
+      selectedExpiryRef.current.id || selectedExpiryRef.current.shortLabel
+    );
+
+    const pairs = new Map<string, { sym: string; exp: string }>();
+    const addPair = (rawSym?: string, rawExp?: string) => {
+      const symUpper = (rawSym || '').trim().toUpperCase();
+      if (!symUpper) return;
+      const expIso = rawExp ? normalizeExpiryToIso(rawExp) : '';
+      if (symUpper === activeSym && (!expIso || expIso === activeExpIso)) {
+        return;
+      }
+      const key = `${symUpper}::${expIso || 'LATEST'}`;
+      if (!pairs.has(key)) {
+        pairs.set(key, { sym: symUpper, exp: expIso });
+      }
+    };
+
+    for (const leg of legsRef.current) {
+      if (leg.enabled) addPair(leg.symbol, leg.expiry);
+    }
+    for (const ord of ordersRef.current) {
+      addPair(ord.symbol, ord.expiry);
+    }
+    for (const draft of draftPortfoliosRef.current) {
+      for (const leg of draft.legs) {
+        if (leg.enabled) addPair(leg.symbol, leg.expiry);
+      }
+    }
+
+    const targets = Array.from(pairs.values()).slice(0, 6);
+    if (targets.length === 0) return;
+    void Promise.all(
+      targets.map((t) =>
+        fetchExternalOptionChainSnapshot(cfg, t.sym, t.exp || undefined)
+      )
+    );
+  }, [fetchExternalOptionChainSnapshot]);
+
+  // 1. Live INDIAVIX & Watchlist polling
+  useEffect(() => {
+    if (feedMode !== 'LIVE') return;
+    void fetchLiveCandleQuote(feedConfigRef.current, 'INDIAVIX');
+
+    if (activeTab === 'WATCHLIST') {
+      refreshWatchlistLive(true);
+      const timer = window.setInterval(() => {
+        if (feedModeRef.current === 'LIVE' && activeTabRef.current === 'WATCHLIST') {
+          refreshWatchlistLive(true);
+        }
+      }, 4500);
+      return () => window.clearInterval(timer);
+    }
+
+    const vixTimer = window.setInterval(() => {
+      if (feedModeRef.current === 'LIVE') {
+        void fetchLiveCandleQuote(feedConfigRef.current, 'INDIAVIX');
+      }
+    }, 20_000);
+    return () => window.clearInterval(vixTimer);
+  }, [feedMode, activeTab, fetchLiveCandleQuote, refreshWatchlistLive]);
+
+  // 2. Live contract polling for off-active Positions, Orders, Draft Portfolios, Verified P&L
+  useEffect(() => {
+    const needsContractSync =
+      activeTab === 'POSITIONS' ||
+      activeTab === 'ORDERS' ||
+      (activeTab === 'TRADE' &&
+        (tradeSubTool === 'DRAFT_PORTFOLIOS' || tradeSubTool === 'VERIFIED_PNL'));
+
+    if (feedMode !== 'LIVE' || !needsContractSync) return;
+
+    refreshOffActiveContracts();
+    const timer = window.setInterval(() => {
+      if (feedModeRef.current === 'LIVE') {
+        refreshOffActiveContracts();
+      }
+    }, 3500);
+
+    return () => window.clearInterval(timer);
+  }, [
+    feedMode,
+    activeTab,
+    tradeSubTool,
+    legs.length,
+    orders.length,
+    draftPortfolios.length,
+    symbol,
+    selectedExpiryId,
+    refreshOffActiveContracts,
+  ]);
+
+  // 3. Live F&O Explorer / Heatmap / Breadth quote polling
+  useEffect(() => {
+    const needsUniverseSync =
+      activeTab === 'ANALYSE' &&
+      (analyseSubTool === 'STOCK_DATA' ||
+        analyseSubTool === 'HEATMAP' ||
+        analyseSubTool === 'MARKET_ANALYSIS' ||
+        analyseSubTool === 'SCREENER');
+
+    if (feedMode !== 'LIVE' || !needsUniverseSync) return;
+
+    const priorityList = fnoInstrumentsRef.current
+      .slice(0, 24)
+      .map((i) => i.symbol);
+    void syncSymbolsBatch(priorityList, false);
+
+    const timer = window.setInterval(() => {
+      if (feedModeRef.current === 'LIVE') {
+        void syncSymbolsBatch(
+          fnoInstrumentsRef.current.slice(0, 24).map((i) => i.symbol),
+          true
+        );
+      }
+    }, 15_000);
+
+    return () => window.clearInterval(timer);
+  }, [feedMode, activeTab, analyseSubTool, syncSymbolsBatch]);
 
   const sendWsSubscribe = useCallback((sym: string, expiryIso: string) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -1687,6 +2211,7 @@ export default function App() {
       id: `ord-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
       timestamp,
       symbol: leg.symbol,
+      expiry: leg.expiry,
       side: leg.side,
       type: leg.type,
       strike: leg.strike,
@@ -2286,6 +2811,7 @@ export default function App() {
                 symbol={symbol}
                 spot={spot}
                 chain={chain}
+                liveChainsByKey={liveChainsByKey}
                 expiries={expiries}
                 selectedExpiry={selectedExpiry}
                 currentLegs={legs}
@@ -2321,7 +2847,9 @@ export default function App() {
             {tradeSubTool === 'VERIFIED_PNL' && (
               <VerifiedPnlView
                 symbol={symbol}
+                activeExpiryId={selectedExpiryId}
                 chain={chain}
+                liveChainsByKey={liveChainsByKey}
                 legs={legs}
                 orders={orders}
               />
@@ -2414,6 +2942,16 @@ export default function App() {
 
             {analyseSubTool === 'STOCK_DATA' && (
               <StockDataView
+                activeSymbol={symbol}
+                spot={spot}
+                prevClose={prevClose}
+                pcr={pcr}
+                chain={chain}
+                instruments={fnoInstruments}
+                liveQuotesBySymbol={liveQuotesBySymbol}
+                feedMode={feedMode}
+                liveStatus={liveStatus}
+                onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
                 onOpenIndexChain={(sym) => {
                   handleChangeSymbol(sym);
                   setActiveTab('OPTION_CHAIN');
@@ -2444,16 +2982,27 @@ export default function App() {
             )}
 
             {analyseSubTool === 'TECHNICAL_SIGNALS' && (
-              <TechnicalSignalsView symbol={symbol} spot={spot} pcr={pcr} />
+              <TechnicalSignalsView
+                symbol={symbol}
+                spot={spot}
+                prevClose={prevClose}
+                pcr={pcr}
+                feedMode={feedMode}
+                feedConfig={feedConfig}
+              />
             )}
 
             {analyseSubTool === 'MARKET_ANALYSIS' && (
               <MarketAnalysisView
                 symbol={symbol}
                 spot={spot}
+                prevClose={prevClose}
                 indiaVix={indiaVix}
                 pcr={pcr}
                 maxPain={maxPain}
+                instruments={fnoInstruments}
+                liveQuotesBySymbol={liveQuotesBySymbol}
+                feedMode={feedMode}
               />
             )}
 
@@ -2468,11 +3017,20 @@ export default function App() {
             )}
 
             {analyseSubTool === 'STOCK_MARKET_CALENDAR' && (
-              <StockMarketCalendarView expiries={expiries} />
+              <StockMarketCalendarView symbol={symbol} expiries={expiries} />
             )}
 
             {analyseSubTool === 'HEATMAP' && (
               <HeatmapView
+                activeSymbol={symbol}
+                spot={spot}
+                prevClose={prevClose}
+                pcr={pcr}
+                chain={chain}
+                instruments={fnoInstruments}
+                liveQuotesBySymbol={liveQuotesBySymbol}
+                feedMode={feedMode}
+                onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
                 onOpenIndexChain={(sym) => {
                   handleChangeSymbol(sym);
                   setActiveTab('OPTION_CHAIN');
@@ -2484,6 +3042,17 @@ export default function App() {
 
         {activeTab === 'WATCHLIST' && (
           <WatchlistView
+            activeSymbol={symbol}
+            spot={spot}
+            prevClose={prevClose}
+            indiaVix={indiaVix}
+            pcr={pcr}
+            chain={chain}
+            instruments={fnoInstruments}
+            liveQuotesBySymbol={liveQuotesBySymbol}
+            feedMode={feedMode}
+            liveStatus={liveStatus}
+            onRefresh={() => refreshWatchlistLive(true)}
             onSelectSymbol={(sym) => {
               handleChangeSymbol(sym);
               setActiveTab('OPTION_CHAIN');
@@ -2494,7 +3063,14 @@ export default function App() {
         {activeTab === 'POSITIONS' && (
           <PositionsView
             legs={legs}
+            activeSymbol={symbol}
+            activeExpiryId={selectedExpiryId}
             chain={chain}
+            liveChainsByKey={liveChainsByKey}
+            liveQuotesBySymbol={liveQuotesBySymbol}
+            feedMode={feedMode}
+            liveStatus={liveStatus}
+            onRefresh={refreshOffActiveContracts}
             onGoAnalyse={() => {
               setTradeSubTool('STRATEGY_BUILDER');
               setActiveTab('TRADE');
@@ -2503,7 +3079,17 @@ export default function App() {
         )}
 
         {activeTab === 'ORDERS' && (
-          <OrdersView orders={orders} onClearOrders={() => setOrders([])} />
+          <OrdersView
+            orders={orders}
+            activeSymbol={symbol}
+            activeExpiryId={selectedExpiryId}
+            chain={chain}
+            liveChainsByKey={liveChainsByKey}
+            feedMode={feedMode}
+            liveStatus={liveStatus}
+            onRefresh={refreshOffActiveContracts}
+            onClearOrders={() => setOrders([])}
+          />
         )}
         </ErrorBoundary>
       </main>
