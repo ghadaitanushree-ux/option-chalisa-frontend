@@ -119,11 +119,18 @@ import {
   deriveOptionChainWsUrl,
   fetchUpstoxUserProfile,
   getDefaultBackendRestUrl,
+  getStoredFeedConfig,
+  getStoredUpstoxLoggedOut,
   getStoredUpstoxToken,
+  getStoredUserForcedMock,
   getStoredUserProfile,
   normalizeRestBaseUrl,
   requestUpstoxLoginUrl,
+  restoreBackendUpstoxSession,
+  setStoredFeedConfig,
+  setStoredUpstoxLoggedOut,
   setStoredUpstoxToken,
+  setStoredUserForcedMock,
   setStoredUserProfile,
 } from './utils/backendConfig';
 
@@ -221,23 +228,36 @@ export default function App() {
       const hashToken = (new URLSearchParams(rawHash).get('upstox_token') || '').trim();
       if (hashToken) {
         setStoredUpstoxToken(hashToken);
+        setStoredUpstoxLoggedOut(false);
+        setStoredUserForcedMock(false);
         return hashToken;
       }
     }
-    return getStoredUpstoxToken();
+    if (getStoredUpstoxLoggedOut()) return '';
+    return getStoredUpstoxToken() || getStoredFeedConfig()?.apiToken || '';
+  });
+  const [backendSessionActive, setBackendSessionActive] = useState<boolean>(() => {
+    if (getStoredUpstoxLoggedOut()) return false;
+    return getStoredUserProfile()?.source === 'BACKEND_SESSION';
   });
   const [userProfile, setUserProfile] = useState<UserProfile | null>(() => {
-    const initialToken =
-      typeof window !== 'undefined' && window.location.hash
-        ? (
-            new URLSearchParams(
-              window.location.hash.startsWith('#')
-                ? window.location.hash.slice(1)
-                : window.location.hash
-            ).get('upstox_token') || ''
-          ).trim() || getStoredUpstoxToken()
-        : getStoredUpstoxToken();
-    return initialToken ? getStoredUserProfile() : null;
+    if (typeof window !== 'undefined' && window.location.hash) {
+      const rawHash = window.location.hash.startsWith('#')
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const hashToken = (new URLSearchParams(rawHash).get('upstox_token') || '').trim();
+      if (hashToken) {
+        return getStoredUserProfile();
+      }
+    }
+    if (getStoredUpstoxLoggedOut()) return null;
+    const storedToken =
+      getStoredUpstoxToken() || getStoredFeedConfig()?.apiToken || '';
+    const storedProfile = getStoredUserProfile();
+    if (storedToken || storedProfile?.source === 'BACKEND_SESSION') {
+      return storedProfile;
+    }
+    return null;
   });
   const [isConnectingUpstox, setIsConnectingUpstox] = useState<boolean>(false);
   const [upstoxAuthError, setUpstoxAuthError] = useState<string | null>(null);
@@ -248,6 +268,17 @@ export default function App() {
 
   const [feedConfig, setFeedConfig] = useState<FeedConfig>(() => {
     const defaultRestUrl = getDefaultBackendRestUrl();
+    const stored = getStoredFeedConfig();
+    if (stored) {
+      const resolvedRest = stored.restUrl || defaultRestUrl;
+      const resolvedWs = stored.wsUrl || deriveOptionChainWsUrl(resolvedRest);
+      return {
+        restUrl: resolvedRest,
+        wsUrl: resolvedWs,
+        apiToken: getStoredUpstoxLoggedOut() ? '' : stored.apiToken || '',
+        clientId: getStoredUpstoxLoggedOut() ? '' : stored.clientId || '',
+      };
+    }
     return {
       restUrl: defaultRestUrl,
       wsUrl: deriveOptionChainWsUrl(defaultRestUrl),
@@ -309,7 +340,7 @@ export default function App() {
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef<number>(0);
   const syncSeqRef = useRef<number>(0);
-  const userForcedMockRef = useRef<boolean>(false);
+  const userForcedMockRef = useRef<boolean>(getStoredUserForcedMock());
   const liveOiBaselineRef = useRef<Map<string, number>>(new Map());
   const oiSeenMapRef = useRef<Map<string, SeenOiAlertRecord>>(new Map());
   const oiExternalIdsRef = useRef<Set<string>>(new Set());
@@ -348,7 +379,9 @@ export default function App() {
   draftPortfoliosRef.current = draftPortfolios;
   fnoInstrumentsRef.current = fnoInstruments;
 
-  const upstoxConnected = Boolean(upstoxToken.trim() || feedConfig.apiToken.trim());
+  const upstoxConnected = Boolean(
+    upstoxToken.trim() || feedConfig.apiToken.trim() || backendSessionActive
+  );
 
   const isLiveFeedActive =
     feedMode === 'LIVE' &&
@@ -358,9 +391,13 @@ export default function App() {
   useEffect(() => {
     const { token, authError, profile } = consumeUpstoxTokenFromHash();
     if (token) {
+      setStoredUpstoxLoggedOut(false);
+      setStoredUserForcedMock(false);
       setUpstoxToken(token);
+      setBackendSessionActive(true);
       if (profile) {
         setUserProfile(profile);
+        setStoredUserProfile(profile);
       }
       setUpstoxAuthError(null);
       userForcedMockRef.current = false;
@@ -369,25 +406,65 @@ export default function App() {
     }
   }, []);
 
-  // Sync dynamic user profile from active Upstox / backend session token
+  // Sync dynamic user profile from active Upstox token or configured backend session
   useEffect(() => {
     const activeAuthToken = (upstoxToken || feedConfig.apiToken).trim();
-    if (!activeAuthToken) {
+    if (getStoredUpstoxLoggedOut() && !activeAuthToken) {
+      setBackendSessionActive(false);
       setUserProfile(null);
       clearStoredUserProfile();
       return;
     }
 
     let cancelled = false;
-    void fetchUpstoxUserProfile(
-      feedConfig.restUrl,
-      activeAuthToken,
-      feedConfig.clientId
-    ).then((loaded) => {
+
+    if (activeAuthToken) {
+      void fetchUpstoxUserProfile(
+        feedConfig.restUrl,
+        activeAuthToken,
+        feedConfig.clientId
+      ).then((loaded) => {
+        if (cancelled || !loaded) return;
+        setUserProfile((prev) => {
+          const prevIsRich =
+            Boolean(prev?.source && prev.source !== 'CLIENT_ID');
+          const loadedIsGeneric = loaded.source === 'CLIENT_ID';
+          if (prevIsRich && loadedIsGeneric) {
+            return prev;
+          }
+          setStoredUserProfile(loaded);
+          return loaded;
+        });
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const cleanBase = normalizeRestBaseUrl(feedConfig.restUrl);
+    if (!cleanBase) {
+      setBackendSessionActive(false);
+      setUserProfile(null);
+      clearStoredUserProfile();
+      return;
+    }
+
+    void restoreBackendUpstoxSession(cleanBase).then((session) => {
       if (cancelled) return;
-      if (loaded) {
-        setUserProfile(loaded);
-        setStoredUserProfile(loaded);
+      if (session.authenticated) {
+        setBackendSessionActive(true);
+        if (session.token) {
+          setStoredUpstoxToken(session.token);
+          setUpstoxToken(session.token);
+        }
+        if (session.profile) {
+          setUserProfile(session.profile);
+          setStoredUserProfile(session.profile);
+        }
+      } else if (session.reachable) {
+        setBackendSessionActive(false);
+        setUserProfile(null);
+        clearStoredUserProfile();
       }
     });
 
@@ -1826,6 +1903,9 @@ export default function App() {
   const handleConnectUpstox = useCallback(async () => {
     setIsConnectingUpstox(true);
     setUpstoxAuthError(null);
+    setStoredUpstoxLoggedOut(false);
+    setStoredUserForcedMock(false);
+    setStoredFeedConfig(feedConfigRef.current);
     const result = await requestUpstoxLoginUrl(feedConfigRef.current.restUrl);
     if (result.ok && result.authUrl) {
       window.location.assign(result.authUrl);
@@ -1840,12 +1920,15 @@ export default function App() {
   const handleDisconnectUpstox = useCallback(() => {
     clearStoredUpstoxToken();
     clearStoredUserProfile();
+    setStoredUpstoxLoggedOut(true);
     setUpstoxToken('');
+    setBackendSessionActive(false);
     setUserProfile(null);
     setUpstoxAuthError(null);
     setFeedConfig((prev) => {
       const next = { ...prev, apiToken: '', clientId: '' };
       feedConfigRef.current = next;
+      setStoredFeedConfig(next);
       return next;
     });
     liveOiBaselineRef.current.clear();
@@ -1869,12 +1952,14 @@ export default function App() {
     liveOiBaselineRef.current.clear();
     if (mode === 'MOCK') {
       userForcedMockRef.current = true;
+      setStoredUserForcedMock(true);
       closeSocket();
       setFeedMode('MOCK');
       setLiveStatus('MOCK');
       setLiveError(null);
     } else {
       userForcedMockRef.current = false;
+      setStoredUserForcedMock(false);
       setFeedMode('LIVE');
       connectWebSocket(feedConfig, false);
       const seq = ++syncSeqRef.current;
@@ -3299,9 +3384,16 @@ export default function App() {
         onConnectLive={(nextCfg) => {
           liveOiBaselineRef.current.clear();
           userForcedMockRef.current = false;
+          setStoredUserForcedMock(false);
           setManualSnapshotBanner(null);
           setFeedConfig(nextCfg);
           feedConfigRef.current = nextCfg;
+          setStoredFeedConfig(nextCfg);
+          if (nextCfg.apiToken.trim()) {
+            setStoredUpstoxLoggedOut(false);
+            setStoredUpstoxToken(nextCfg.apiToken);
+            setUpstoxToken(nextCfg.apiToken.trim());
+          }
           setFeedMode('LIVE');
           connectWebSocket(nextCfg, false);
           const seq = ++syncSeqRef.current;
@@ -3310,6 +3402,7 @@ export default function App() {
         onDisconnectLive={() => {
           liveOiBaselineRef.current.clear();
           userForcedMockRef.current = true;
+          setStoredUserForcedMock(true);
           closeSocket();
           setFeedMode('MOCK');
           setLiveStatus('MOCK');

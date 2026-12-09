@@ -1,7 +1,10 @@
-import { UserProfile } from '../types/options';
+import { FeedConfig, UserProfile } from '../types/options';
 
 export const UPSTOX_TOKEN_STORAGE_KEY = 'upstox_access_token';
 export const USER_PROFILE_STORAGE_KEY = 'option_chalisa_user_profile';
+export const FEED_CONFIG_STORAGE_KEY = 'option_chalisa_feed_config';
+export const UPSTOX_LOGGED_OUT_STORAGE_KEY = 'option_chalisa_upstox_logged_out';
+export const USER_FORCED_MOCK_STORAGE_KEY = 'option_chalisa_user_forced_mock';
 
 const FALLBACK_LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
 
@@ -178,12 +181,118 @@ export function clearStoredUserProfile(): void {
   }
 }
 
+export function getStoredFeedConfig(): FeedConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(FEED_CONFIG_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FeedConfig>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const restUrl =
+      typeof parsed.restUrl === 'string'
+        ? parsed.restUrl.trim().replace(/\/+$/, '')
+        : '';
+    const wsUrl =
+      typeof parsed.wsUrl === 'string' ? parsed.wsUrl.trim() : '';
+    const apiToken =
+      typeof parsed.apiToken === 'string' ? parsed.apiToken.trim() : '';
+    const clientId =
+      typeof parsed.clientId === 'string' ? parsed.clientId.trim() : '';
+    if (!restUrl && !wsUrl && !apiToken && !clientId) {
+      return null;
+    }
+    return {
+      restUrl,
+      wsUrl: wsUrl || (restUrl ? deriveOptionChainWsUrl(restUrl) : ''),
+      apiToken,
+      clientId,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredFeedConfig(config: FeedConfig | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!config) {
+      window.localStorage.removeItem(FEED_CONFIG_STORAGE_KEY);
+      return;
+    }
+    const clean: FeedConfig = {
+      restUrl: (config.restUrl || '').trim().replace(/\/+$/, ''),
+      wsUrl: (config.wsUrl || '').trim(),
+      apiToken: (config.apiToken || '').trim(),
+      clientId: (config.clientId || '').trim(),
+    };
+    if (!clean.restUrl && !clean.wsUrl && !clean.apiToken && !clean.clientId) {
+      window.localStorage.removeItem(FEED_CONFIG_STORAGE_KEY);
+      return;
+    }
+    window.localStorage.setItem(FEED_CONFIG_STORAGE_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getStoredUpstoxLoggedOut(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(UPSTOX_LOGGED_OUT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setStoredUpstoxLoggedOut(loggedOut: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (loggedOut) {
+      window.localStorage.setItem(UPSTOX_LOGGED_OUT_STORAGE_KEY, '1');
+    } else {
+      window.localStorage.removeItem(UPSTOX_LOGGED_OUT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getStoredUserForcedMock(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(USER_FORCED_MOCK_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setStoredUserForcedMock(forced: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (forced) {
+      window.localStorage.setItem(USER_FORCED_MOCK_STORAGE_KEY, '1');
+    } else {
+      window.localStorage.removeItem(USER_FORCED_MOCK_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function parseUserProfilePayload(
   raw: unknown,
   source: UserProfile['source'] = 'BACKEND_SESSION'
 ): UserProfile | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
+  if (
+    obj.authenticated === false ||
+    obj.connected === false ||
+    obj.logged_in === false ||
+    obj.loggedIn === false
+  ) {
+    return null;
+  }
   const nested =
     (obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : null) ||
     (obj.profile && typeof obj.profile === 'object'
@@ -191,6 +300,14 @@ export function parseUserProfilePayload(
       : null) ||
     (obj.user && typeof obj.user === 'object' ? (obj.user as Record<string, unknown>) : null) ||
     obj;
+  if (
+    nested.authenticated === false ||
+    nested.connected === false ||
+    nested.logged_in === false ||
+    nested.loggedIn === false
+  ) {
+    return null;
+  }
 
   const rawName = String(
     nested.user_name ||
@@ -315,6 +432,8 @@ export function consumeUpstoxTokenFromHash(): {
 
   if (hashToken) {
     setStoredUpstoxToken(hashToken);
+    setStoredUpstoxLoggedOut(false);
+    setStoredUserForcedMock(false);
   }
 
   let hashProfile: UserProfile | null = null;
@@ -448,6 +567,85 @@ export async function fetchUpstoxUserProfile(
     initials: 'UP',
     broker: 'UPSTOX',
     source: 'CLIENT_ID',
+  };
+}
+
+export async function restoreBackendUpstoxSession(
+  restUrl?: string,
+  explicitToken?: string
+): Promise<{
+  profile: UserProfile | null;
+  token?: string;
+  authenticated: boolean;
+  reachable: boolean;
+}> {
+  const cleanBase = normalizeRestBaseUrl(restUrl);
+  if (!cleanBase || (!explicitToken && getStoredUpstoxLoggedOut())) {
+    return { profile: null, authenticated: false, reachable: false };
+  }
+
+  const headers = buildBackendHeaders(explicitToken);
+  let sawReachableUnauth = false;
+
+  for (const url of [
+    `${cleanBase}/api/auth/upstox/profile`,
+    `${cleanBase}/api/auth/upstox/session`,
+    `${cleanBase}/api/user/profile`,
+  ]) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal });
+      window.clearTimeout(timer);
+      if (res.status === 401 || res.status === 403) {
+        sawReachableUnauth = true;
+        continue;
+      }
+      if (res.ok) {
+        const json = (await res.json()) as Record<string, unknown>;
+        if (
+          json &&
+          typeof json === 'object' &&
+          (json.authenticated === false ||
+            json.connected === false ||
+            json.logged_in === false ||
+            json.loggedIn === false)
+        ) {
+          sawReachableUnauth = true;
+          continue;
+        }
+        const nested =
+          (json?.data && typeof json.data === 'object'
+            ? (json.data as Record<string, unknown>)
+            : null) || json;
+        const sessionToken = String(
+          json?.access_token ||
+            json?.upstox_token ||
+            json?.token ||
+            nested?.access_token ||
+            nested?.upstox_token ||
+            nested?.token ||
+            ''
+        ).trim();
+        const profile = parseUserProfilePayload(json, 'BACKEND_SESSION');
+        if (profile || sessionToken) {
+          return {
+            profile,
+            token: sessionToken || undefined,
+            authenticated: true,
+            reachable: true,
+          };
+        }
+      }
+    } catch {
+      window.clearTimeout(timer);
+    }
+  }
+
+  return {
+    profile: null,
+    authenticated: false,
+    reachable: sawReachableUnauth,
   };
 }
 
