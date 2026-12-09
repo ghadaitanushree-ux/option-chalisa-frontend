@@ -1,6 +1,25 @@
-export const UPSTOX_TOKEN_STORAGE_KEY = 'upstox_access_token';
+import { UserProfile } from '../types/options';
 
-const FALLBACK_LOCAL_BACKEND_URL = 'https://option-chalisa-backend.onrender.com';
+export const UPSTOX_TOKEN_STORAGE_KEY = 'upstox_access_token';
+export const USER_PROFILE_STORAGE_KEY = 'option_chalisa_user_profile';
+
+const FALLBACK_LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
+
+export function computeUserInitials(name: string, fallback = 'TR'): string {
+  const cleaned = name
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .trim();
+  if (!cleaned) return fallback;
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  const single = parts[0];
+  if (single.length >= 2) {
+    return single.slice(0, 2).toUpperCase();
+  }
+  return single.toUpperCase() || fallback;
+}
 
 export function getDefaultBackendRestUrl(): string {
   const raw =
@@ -96,29 +115,203 @@ export function clearStoredUpstoxToken(): void {
   }
 }
 
+export function getStoredUserProfile(): UserProfile | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(USER_PROFILE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    const name = typeof parsed.name === 'string' ? parsed.name.trim() : '';
+    if (!name) return null;
+    return {
+      name,
+      initials:
+        typeof parsed.initials === 'string' && parsed.initials.trim()
+          ? parsed.initials.trim().toUpperCase().slice(0, 2)
+          : computeUserInitials(name, 'UP'),
+      userId: typeof parsed.userId === 'string' ? parsed.userId.trim() : undefined,
+      email: typeof parsed.email === 'string' ? parsed.email.trim() : undefined,
+      broker: typeof parsed.broker === 'string' ? parsed.broker.trim() : undefined,
+      source: parsed.source,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredUserProfile(profile: UserProfile | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (profile && profile.name.trim()) {
+      window.localStorage.setItem(USER_PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    } else {
+      window.localStorage.removeItem(USER_PROFILE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearStoredUserProfile(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(USER_PROFILE_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function parseUserProfilePayload(
+  raw: unknown,
+  source: UserProfile['source'] = 'BACKEND_SESSION'
+): UserProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const nested =
+    (obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : null) ||
+    (obj.profile && typeof obj.profile === 'object'
+      ? (obj.profile as Record<string, unknown>)
+      : null) ||
+    (obj.user && typeof obj.user === 'object' ? (obj.user as Record<string, unknown>) : null) ||
+    obj;
+
+  const rawName = String(
+    nested.user_name ||
+      nested.userName ||
+      nested.full_name ||
+      nested.fullName ||
+      nested.display_name ||
+      nested.displayName ||
+      nested.name ||
+      ''
+  ).trim();
+  const userId = String(
+    nested.user_id ||
+      nested.userId ||
+      nested.client_id ||
+      nested.clientId ||
+      nested.ucc ||
+      ''
+  ).trim();
+  const email = String(nested.email || '').trim();
+  const broker = String(nested.broker || 'UPSTOX').trim();
+
+  const resolvedName =
+    rawName ||
+    (email ? email.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
+    (userId ? `Upstox ${userId}` : '');
+  if (!resolvedName) return null;
+
+  return {
+    name: resolvedName,
+    initials: computeUserInitials(resolvedName, 'UP'),
+    userId: userId || undefined,
+    email: email || undefined,
+    broker: broker || undefined,
+    source,
+  };
+}
+
+export function decodeUpstoxJwtProfile(token: string): UserProfile | null {
+  const parts = token.trim().split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (base64.length % 4)) % 4;
+    const padded = base64 + '='.repeat(padLen);
+    const jsonStr =
+      typeof window !== 'undefined' && typeof window.atob === 'function'
+        ? decodeURIComponent(
+            Array.from(window.atob(padded))
+              .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
+              .join('')
+          )
+        : '';
+    if (!jsonStr) return null;
+    const claims = JSON.parse(jsonStr) as Record<string, unknown>;
+    const combinedGiven = [claims.given_name, claims.family_name]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .join(' ')
+      .trim();
+    const name = String(
+      claims.user_name ||
+        claims.userName ||
+        claims.name ||
+        combinedGiven ||
+        ''
+    ).trim();
+    const userId = String(claims.user_id || claims.userId || claims.sub || '').trim();
+    const email = String(claims.email || '').trim();
+
+    if (!name && !userId && !email) return null;
+
+    const displayName =
+      name ||
+      (email ? email.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
+      `Upstox (${userId})`;
+    return {
+      name: displayName,
+      initials: computeUserInitials(name || userId || displayName, 'UP'),
+      userId: userId || undefined,
+      email: email || undefined,
+      broker: 'UPSTOX',
+      source: 'JWT_TOKEN',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function consumeUpstoxTokenFromHash(): {
   token: string | null;
   authError: string | null;
+  profile: UserProfile | null;
 } {
   if (typeof window === 'undefined') {
-    return { token: null, authError: null };
+    return { token: null, authError: null, profile: null };
   }
   const rawHash = window.location.hash || '';
   if (!rawHash || rawHash.length <= 1) {
-    return { token: null, authError: null };
+    return { token: null, authError: null, profile: null };
   }
 
   const hashBody = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
   const params = new URLSearchParams(hashBody);
   const hashToken = (params.get('upstox_token') || '').trim();
   const hashError = (params.get('upstox_auth_error') || '').trim();
+  const hashUserName = (
+    params.get('upstox_user_name') ||
+    params.get('user_name') ||
+    params.get('name') ||
+    ''
+  ).trim();
+  const hashUserId = (
+    params.get('upstox_user_id') ||
+    params.get('user_id') ||
+    ''
+  ).trim();
+  const hashEmail = (params.get('email') || '').trim();
 
   if (!hashToken && !hashError) {
-    return { token: null, authError: null };
+    return { token: null, authError: null, profile: null };
   }
 
   if (hashToken) {
     setStoredUpstoxToken(hashToken);
+  }
+
+  let hashProfile: UserProfile | null = null;
+  if (hashUserName || hashUserId || hashEmail) {
+    const resolvedName = hashUserName || `Upstox ${hashUserId}`;
+    hashProfile = {
+      name: resolvedName,
+      initials: computeUserInitials(resolvedName, 'UP'),
+      userId: hashUserId || undefined,
+      email: hashEmail || undefined,
+      broker: 'UPSTOX',
+      source: 'BACKEND_SESSION',
+    };
+    setStoredUserProfile(hashProfile);
   }
 
   try {
@@ -136,6 +329,7 @@ export function consumeUpstoxTokenFromHash(): {
   return {
     token: hashToken || null,
     authError: hashError || null,
+    profile: hashProfile,
   };
 }
 
@@ -156,6 +350,86 @@ export function buildBackendHeaders(
     headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
+}
+
+export async function fetchUpstoxUserProfile(
+  restUrl?: string,
+  explicitToken?: string,
+  clientId?: string
+): Promise<UserProfile | null> {
+  const activeToken = resolveActiveUpstoxToken(explicitToken);
+  const cleanClientId = (clientId || '').trim();
+  if (!activeToken) return null;
+
+  const cleanBase = normalizeRestBaseUrl(restUrl);
+  const headers = buildBackendHeaders(activeToken);
+
+  // 1. Try backend session/profile endpoints first (avoids browser CORS issues)
+  for (const url of [
+    `${cleanBase}/api/auth/upstox/profile`,
+    `${cleanBase}/api/user/profile`,
+    `${cleanBase}/api/profile`,
+  ]) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal });
+      window.clearTimeout(timer);
+      if (res.ok) {
+        const json = await res.json();
+        const parsed = parseUserProfilePayload(json, 'BACKEND_SESSION');
+        if (parsed) return parsed;
+      }
+    } catch {
+      window.clearTimeout(timer);
+    }
+  }
+
+  // 2. Try Upstox official v2 profile endpoint directly with user's Bearer token
+  {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch('https://api.upstox.com/v2/user/profile', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${activeToken}`,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      window.clearTimeout(timer);
+      if (res.ok) {
+        const json = await res.json();
+        const parsed = parseUserProfilePayload(json, 'UPSTOX_API');
+        if (parsed) return parsed;
+      }
+    } catch {
+      window.clearTimeout(timer);
+    }
+  }
+
+  // 3. Decode JWT claims from the Upstox access token if available
+  const jwtProfile = decodeUpstoxJwtProfile(activeToken);
+  if (jwtProfile) return jwtProfile;
+
+  // 4. Fallback to configured Client ID or neutral Upstox session label
+  if (cleanClientId) {
+    return {
+      name: cleanClientId,
+      initials: computeUserInitials(cleanClientId, 'UP'),
+      userId: cleanClientId,
+      broker: 'UPSTOX',
+      source: 'CLIENT_ID',
+    };
+  }
+
+  return {
+    name: 'Upstox Trader',
+    initials: 'UP',
+    broker: 'UPSTOX',
+    source: 'CLIENT_ID',
+  };
 }
 
 export async function requestUpstoxLoginUrl(

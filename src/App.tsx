@@ -73,6 +73,7 @@ import {
   StrategyPresetKey,
   TradeSide,
   TradeSubTool,
+  UserProfile,
 } from './types/options';
 import {
   calculateMaxPain,
@@ -113,13 +114,17 @@ import {
 import {
   buildBackendHeaders,
   clearStoredUpstoxToken,
+  clearStoredUserProfile,
   consumeUpstoxTokenFromHash,
   deriveOptionChainWsUrl,
+  fetchUpstoxUserProfile,
   getDefaultBackendRestUrl,
   getStoredUpstoxToken,
+  getStoredUserProfile,
   normalizeRestBaseUrl,
   requestUpstoxLoginUrl,
   setStoredUpstoxToken,
+  setStoredUserProfile,
 } from './utils/backendConfig';
 
 const INITIAL_NIFTY_EXPIRIES = buildDefaultExpiries('NIFTY');
@@ -220,6 +225,19 @@ export default function App() {
       }
     }
     return getStoredUpstoxToken();
+  });
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(() => {
+    const initialToken =
+      typeof window !== 'undefined' && window.location.hash
+        ? (
+            new URLSearchParams(
+              window.location.hash.startsWith('#')
+                ? window.location.hash.slice(1)
+                : window.location.hash
+            ).get('upstox_token') || ''
+          ).trim() || getStoredUpstoxToken()
+        : getStoredUpstoxToken();
+    return initialToken ? getStoredUserProfile() : null;
   });
   const [isConnectingUpstox, setIsConnectingUpstox] = useState<boolean>(false);
   const [upstoxAuthError, setUpstoxAuthError] = useState<string | null>(null);
@@ -338,15 +356,45 @@ export default function App() {
 
   // Clean #upstox_token=... / #upstox_auth_error=... from URL hash on mount
   useEffect(() => {
-    const { token, authError } = consumeUpstoxTokenFromHash();
+    const { token, authError, profile } = consumeUpstoxTokenFromHash();
     if (token) {
       setUpstoxToken(token);
+      if (profile) {
+        setUserProfile(profile);
+      }
       setUpstoxAuthError(null);
       userForcedMockRef.current = false;
     } else if (authError) {
       setUpstoxAuthError(`Upstox login error: ${authError}`);
     }
   }, []);
+
+  // Sync dynamic user profile from active Upstox / backend session token
+  useEffect(() => {
+    const activeAuthToken = (upstoxToken || feedConfig.apiToken).trim();
+    if (!activeAuthToken) {
+      setUserProfile(null);
+      clearStoredUserProfile();
+      return;
+    }
+
+    let cancelled = false;
+    void fetchUpstoxUserProfile(
+      feedConfig.restUrl,
+      activeAuthToken,
+      feedConfig.clientId
+    ).then((loaded) => {
+      if (cancelled) return;
+      if (loaded) {
+        setUserProfile(loaded);
+        setStoredUserProfile(loaded);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [upstoxToken, feedConfig.apiToken, feedConfig.restUrl, feedConfig.clientId]);
 
   useEffect(() => {
     const syncClock = () => {
@@ -1760,10 +1808,12 @@ export default function App() {
 
   const handleDisconnectUpstox = useCallback(() => {
     clearStoredUpstoxToken();
+    clearStoredUserProfile();
     setUpstoxToken('');
+    setUserProfile(null);
     setUpstoxAuthError(null);
     setFeedConfig((prev) => {
-      const next = { ...prev, apiToken: '' };
+      const next = { ...prev, apiToken: '', clientId: '' };
       feedConfigRef.current = next;
       return next;
     });
@@ -2523,6 +2573,8 @@ export default function App() {
         isConnectingUpstox={isConnectingUpstox}
         onConnectUpstox={() => void handleConnectUpstox()}
         onDisconnectUpstox={handleDisconnectUpstox}
+        userProfile={userProfile}
+        onLogout={handleDisconnectUpstox}
       />
 
       <MarketStrip

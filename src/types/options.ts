@@ -105,6 +105,15 @@ export interface FeedConfig {
   clientId: string;
 }
 
+export interface UserProfile {
+  name: string;
+  initials: string;
+  userId?: string;
+  email?: string;
+  broker?: string;
+  source?: 'UPSTOX_API' | 'BACKEND_SESSION' | 'JWT_TOKEN' | 'CLIENT_ID';
+}
+
 export interface PayoffChartPoint {
   spot: number;
   expiryPnl: number;
