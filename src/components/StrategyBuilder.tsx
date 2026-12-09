@@ -1,5 +1,5 @@
 import React from 'react';
-import { Minus, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Minus, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import {
   ExpiryOption,
   OptionChainRow,
@@ -17,6 +17,9 @@ interface StrategyBuilderProps {
   expiries: ExpiryOption[];
   metrics: StrategyMetrics;
   spot: number;
+  selectedLegId?: string | null;
+  onSelectLeg?: (id: string) => void;
+  onEditInChain?: (leg?: StrategyLeg) => void;
   onApplyPreset: (preset: StrategyPresetKey) => void;
   onAddCustomLeg: () => void;
   onUpdateLeg: (id: string, patch: Partial<StrategyLeg>) => void;
@@ -38,12 +41,19 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
   expiries,
   metrics,
   spot,
+  selectedLegId = null,
+  onSelectLeg,
+  onEditInChain,
   onApplyPreset,
   onAddCustomLeg,
   onUpdateLeg,
   onRemoveLeg,
   onClearLegs,
 }) => {
+  const selectedLeg =
+    (selectedLegId ? legs.find((l) => l.id === selectedLegId) : undefined) ||
+    legs.find((l) => l.enabled) ||
+    legs[0];
   const getCurrentLtp = (strike: number, type: 'CE' | 'PE'): number => {
     const row = chain.find((r) => r.strike === strike);
     if (!row) return 0;
@@ -93,6 +103,18 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Add Leg</span>
           </button>
+
+          {onEditInChain && (
+            <button
+              type="button"
+              onClick={() => onEditInChain(selectedLeg)}
+              title="Open Option Chain to edit strategy legs and strikes"
+              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-100 whitespace-nowrap shrink-0"
+            >
+              <Pencil className="h-3 w-3" aria-hidden="true" />
+              <span>Edit</span>
+            </button>
+          )}
 
           {PRESETS.map((preset) => (
             <button
@@ -246,12 +268,15 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
               ? chain.map((r) => r.strike)
               : [leg.strike, ...chain.map((r) => r.strike)].sort((a, b) => a - b);
 
+            const isSelected = selectedLegId === leg.id;
+
             return (
               <div
                 key={leg.id}
+                onClick={() => onSelectLeg?.(leg.id)}
                 className={`flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 text-xs transition-opacity ${
-                  leg.enabled ? 'opacity-100' : 'opacity-45'
-                }`}
+                  isSelected ? 'bg-blue-50/50' : ''
+                } ${leg.enabled ? 'opacity-100' : 'opacity-45'}`}
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <input
@@ -390,10 +415,29 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
                     )}
                   </div>
 
+                  {onEditInChain && (
+                    <button
+                      type="button"
+                      title={`Edit ${leg.strike} ${leg.type} in Option Chain`}
+                      aria-label={`Edit ${leg.strike} ${leg.type} in Option Chain`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectLeg?.(leg.id);
+                        onEditInChain(leg);
+                      }}
+                      className="rounded p-1 text-slate-400 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     aria-label={`Remove ${leg.strike} ${leg.type} leg`}
-                    onClick={() => onRemoveLeg(leg.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveLeg(leg.id);
+                    }}
                     className="rounded p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
                   >
                     <Trash2 className="h-3.5 w-3.5" />

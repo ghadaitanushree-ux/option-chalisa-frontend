@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Calendar, Clock, Minus, Plus, RotateCcw } from 'lucide-react';
+import { Calendar, Clock, Minus, Pencil, Plus, RotateCcw } from 'lucide-react';
 import {
   ExpiryOption,
   OptionChainRow,
@@ -42,6 +42,7 @@ interface PayoffChartProps {
   spot: number;
   expiry: ExpiryOption;
   metrics: StrategyMetrics;
+  onEditInChain?: () => void;
 }
 
 interface CustomTooltipProps {
@@ -133,6 +134,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
   spot,
   expiry,
   metrics,
+  onEditInChain,
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => floorToMinuteMs(Date.now()));
   const [targetTimestampMs, setTargetTimestampMs] = useState<number | null>(null);
@@ -598,25 +600,39 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
           </div>
         </div>
 
-        <div
-          role="group"
-          aria-label="Spot price range"
-          className="flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5"
-        >
-          {[4, 5, 8, 12].map((pct) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Spot price range"
+            className="flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5"
+          >
+            {[4, 5, 8, 12].map((pct) => (
+              <button
+                key={pct}
+                type="button"
+                onClick={() => setRangePercent(pct)}
+                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  rangePercent === pct
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                ±{pct}%
+              </button>
+            ))}
+          </div>
+
+          {onEditInChain && (
             <button
-              key={pct}
               type="button"
-              onClick={() => setRangePercent(pct)}
-              className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                rangePercent === pct
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800'
-              }`}
+              onClick={onEditInChain}
+              title="Edit strategy legs and strikes in Option Chain"
+              className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-100 whitespace-nowrap shrink-0"
             >
-              ±{pct}%
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Edit</span>
             </button>
-          ))}
+          )}
         </div>
       </div>
 

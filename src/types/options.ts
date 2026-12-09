@@ -168,5 +168,6 @@ export interface HighlightedStrikeTarget {
   strike: number;
   optionType: OptionType;
   nonce: number;
+  reason?: 'ALERT' | 'EDIT';
 }
 

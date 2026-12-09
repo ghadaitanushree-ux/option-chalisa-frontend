@@ -271,6 +271,7 @@ export default function App() {
   const [oiWsConnected, setOiWsConnected] = useState<boolean>(false);
   const [highlightedStrike, setHighlightedStrike] =
     useState<HighlightedStrikeTarget | null>(null);
+  const [selectedLegId, setSelectedLegId] = useState<string | null>(null);
   const [nseMarketStatus, setNseMarketStatus] = useState<NseMarketStatus>(() =>
     getNseMarketStatus()
   );
@@ -1313,6 +1314,8 @@ export default function App() {
     });
     setStrikeSearch('');
     setLegs([]);
+    setSelectedLegId(null);
+    setHighlightedStrike(null);
     setIsBasketOpen(false);
     setLiveError(null);
 
@@ -1328,6 +1331,7 @@ export default function App() {
     const seq = ++syncSeqRef.current;
     selectedExpiryRef.current = nextExp;
     setSelectedExpiryId(nextExpiryId);
+    setHighlightedStrike(null);
 
     const normalizedExp = normalizeExpiryToIso(
       nextExp.id || nextExp.shortLabel
@@ -1385,21 +1389,94 @@ export default function App() {
     ltp: number
   ) => {
     const targetExpiry = selectedExpiry.id;
+    const hasSameSide = legs.some(
+      (l) =>
+        l.symbol === symbol &&
+        l.expiry === targetExpiry &&
+        l.strike === strike &&
+        l.type === type &&
+        l.side === side &&
+        l.enabled
+    );
+
+    const remainingAfterToggleOff = hasSameSide
+      ? legs.filter(
+          (l) =>
+            !(
+              l.symbol === symbol &&
+              l.expiry === targetExpiry &&
+              l.strike === strike &&
+              l.type === type &&
+              l.side === side &&
+              l.enabled
+            )
+        ).length
+      : legs.length;
+
     setLegs((prev) => {
-      const existingIdx = prev.findIndex(
+      const sameSideIdx = prev.findIndex(
         (l) =>
           l.symbol === symbol &&
-          l.side === side &&
-          l.type === type &&
-          l.strike === strike &&
           l.expiry === targetExpiry &&
+          l.strike === strike &&
+          l.type === type &&
+          l.side === side &&
           l.enabled
       );
-      if (existingIdx >= 0) {
-        return prev.map((leg, i) =>
-          i === existingIdx ? { ...leg, lots: leg.lots + 1 } : leg
+
+      // Same side already active -> toggle off (remove matching leg)
+      if (sameSideIdx >= 0) {
+        return prev.filter(
+          (l) =>
+            !(
+              l.symbol === symbol &&
+              l.expiry === targetExpiry &&
+              l.strike === strike &&
+              l.type === type &&
+              l.side === side &&
+              l.enabled
+            )
         );
       }
+
+      // Opposite side active -> switch side cleanly instead of stacking duplicates
+      const oppositeIdx = prev.findIndex(
+        (l) =>
+          l.symbol === symbol &&
+          l.expiry === targetExpiry &&
+          l.strike === strike &&
+          l.type === type &&
+          l.side !== side &&
+          l.enabled
+      );
+      if (oppositeIdx >= 0) {
+        let switchedFirst = false;
+        const nextLegs: StrategyLeg[] = [];
+        for (const leg of prev) {
+          const isOppMatch =
+            leg.symbol === symbol &&
+            leg.expiry === targetExpiry &&
+            leg.strike === strike &&
+            leg.type === type &&
+            leg.side !== side &&
+            leg.enabled;
+          if (isOppMatch) {
+            if (!switchedFirst) {
+              switchedFirst = true;
+              nextLegs.push({
+                ...leg,
+                side,
+                entryPrice: ltp > 0 ? ltp : leg.entryPrice,
+              });
+            }
+            continue;
+          }
+          nextLegs.push(leg);
+        }
+        return nextLegs;
+      }
+
+      // Not active yet -> add 1-lot leg
       return [
         ...prev,
         {
@@ -1417,8 +1494,182 @@ export default function App() {
     });
 
     if (activeTab === 'OPTION_CHAIN') {
-      setIsBasketOpen(true);
+      if (hasSameSide) {
+        if (remainingAfterToggleOff === 0) {
+          setIsBasketOpen(false);
+        }
+      } else {
+        setIsBasketOpen(true);
+      }
     }
+  };
+
+  const handleEditStrategyInOptionChain = (explicitLeg?: StrategyLeg) => {
+    const selectedFromBuilder = selectedLegId
+      ? legs.find((l) => l.id === selectedLegId)
+      : undefined;
+    const focusLeg =
+      explicitLeg ||
+      selectedFromBuilder ||
+      legs.find((l) => l.enabled) ||
+      legs[0];
+
+    setStrikeSearch('');
+    setIsBasketOpen(false);
+    setActiveTab('OPTION_CHAIN');
+
+    if (!focusLeg) {
+      setHighlightedStrike(null);
+      return;
+    }
+
+    const targetSym = focusLeg.symbol.trim().toUpperCase();
+    const targetExpRaw = focusLeg.expiry;
+    const targetExpIso = normalizeExpiryToIso(targetExpRaw);
+
+    const findMatchingExpiry = (list: ExpiryOption[]) =>
+      list.find(
+        (e) =>
+          e.id === targetExpRaw ||
+          e.shortLabel === targetExpRaw ||
+          normalizeExpiryToIso(e.id || e.shortLabel) === targetExpIso
+      );
+
+    if (targetSym && targetSym !== symbolRef.current) {
+      liveOiBaselineRef.current.clear();
+      const seq = ++syncSeqRef.current;
+      const base =
+        fnoInstruments.find((inst) => inst.symbol === targetSym) ||
+        getBuiltinInstrument(targetSym);
+
+      const symbolDefaultExpiries = buildDefaultExpiries(targetSym);
+      const chosenExpiry =
+        findMatchingExpiry(symbolDefaultExpiries) || symbolDefaultExpiries[0];
+
+      symbolRef.current = targetSym;
+      expiriesRef.current = symbolDefaultExpiries;
+      selectedExpiryRef.current = chosenExpiry;
+      setSymbol(targetSym);
+      setExpiries(symbolDefaultExpiries);
+      setSelectedExpiryId(chosenExpiry.id);
+
+      const nextChain = generateInitialOptionChain(
+        base.spot,
+        chosenExpiry,
+        base.strikeStep,
+        base.lotSize
+      );
+      setMarket({
+        spot: base.spot,
+        prevClose: base.prevClose,
+        futPrice: base.futPrice,
+        indiaVix: base.vix,
+        ivp: base.ivp,
+        pcrOverride: undefined,
+        maxPainOverride: undefined,
+        chain: nextChain,
+      });
+      setLiveError(null);
+
+      if (feedMode === 'LIVE') {
+        void (async () => {
+          const expRes = await fetchBackendExpiries(feedConfig, targetSym);
+          if (syncSeqRef.current !== seq || symbolRef.current !== targetSym) {
+            return;
+          }
+
+          let resolvedExpiryId = chosenExpiry.id;
+          if (expRes.ok && expRes.expiries.length > 0) {
+            const matchedBackendExp =
+              findMatchingExpiry(expRes.expiries) || expRes.expiries[0];
+            expiriesRef.current = expRes.expiries;
+            selectedExpiryRef.current = matchedBackendExp;
+            setExpiries(expRes.expiries);
+            setSelectedExpiryId(matchedBackendExp.id);
+            resolvedExpiryId = matchedBackendExp.id;
+          }
+
+          const snap = await fetchRestSnapshot(
+            feedConfig,
+            targetSym,
+            normalizeExpiryToIso(resolvedExpiryId)
+          );
+          if (syncSeqRef.current !== seq || symbolRef.current !== targetSym) {
+            return;
+          }
+          if (snap.ok) {
+            setLiveStatus((prev) =>
+              prev === 'CONNECTED' ? 'CONNECTED' : 'REST_POLLING'
+            );
+            setLiveError(null);
+          } else if (snap.error) {
+            setLiveError(snap.error);
+          }
+          sendWsSubscribe(targetSym, normalizeExpiryToIso(resolvedExpiryId));
+        })();
+      }
+    } else {
+      const matchedExp = findMatchingExpiry(expiriesRef.current);
+      if (matchedExp && matchedExp.id !== selectedExpiryRef.current.id) {
+        liveOiBaselineRef.current.clear();
+        const seq = ++syncSeqRef.current;
+        selectedExpiryRef.current = matchedExp;
+        setSelectedExpiryId(matchedExp.id);
+
+        const normalizedExp = normalizeExpiryToIso(
+          matchedExp.id || matchedExp.shortLabel
+        );
+
+        if (feedMode === 'LIVE') {
+          setMarket((prev) => ({
+            ...prev,
+            pcrOverride: undefined,
+            maxPainOverride: undefined,
+          }));
+          setLiveError(null);
+          sendWsSubscribe(symbolRef.current, normalizedExp);
+          void (async () => {
+            const res = await fetchRestSnapshot(
+              feedConfig,
+              symbolRef.current,
+              normalizedExp
+            );
+            if (
+              syncSeqRef.current !== seq ||
+              symbolRef.current !== (targetSym || symbolRef.current)
+            ) {
+              return;
+            }
+            if (!res.ok && res.error) {
+              setLiveError(res.error);
+            } else if (res.ok) {
+              setLiveError(null);
+            }
+          })();
+        } else {
+          const nextChain = generateInitialOptionChain(
+            spot,
+            matchedExp,
+            activeInstrument.strikeStep,
+            activeInstrument.lotSize
+          );
+          setMarket((prev) => ({
+            ...prev,
+            pcrOverride: undefined,
+            maxPainOverride: undefined,
+            chain: nextChain,
+          }));
+        }
+      }
+    }
+
+    setHighlightedStrike({
+      symbol: targetSym || symbolRef.current,
+      strike: focusLeg.strike,
+      optionType: focusLeg.type,
+      reason: 'EDIT',
+      nonce: Date.now(),
+    });
   };
 
   const handleExecutePaperTrade = useCallback((): number => {
@@ -1922,11 +2173,17 @@ export default function App() {
                       expiries={expiries}
                       metrics={strategyMetrics}
                       spot={spot}
+                      selectedLegId={selectedLegId}
+                      onSelectLeg={setSelectedLegId}
+                      onEditInChain={(leg) => handleEditStrategyInOptionChain(leg)}
                       onApplyPreset={handleApplyPreset}
                       onAddCustomLeg={handleAddCustomLeg}
                       onUpdateLeg={handleUpdateLeg}
                       onRemoveLeg={handleRemoveLeg}
-                      onClearLegs={() => setLegs([])}
+                      onClearLegs={() => {
+                        setLegs([]);
+                        setSelectedLegId(null);
+                      }}
                     />
                   </div>
                   <div className="xl:col-span-7">
@@ -1938,6 +2195,7 @@ export default function App() {
                       spot={spot}
                       expiry={selectedExpiry}
                       metrics={strategyMetrics}
+                      onEditInChain={() => handleEditStrategyInOptionChain()}
                     />
                   </div>
                 </div>
@@ -1949,7 +2207,7 @@ export default function App() {
                         Option Chain Quick Picker
                       </span>
                       <span className="ml-2 text-slate-500">
-                        Click B or S on any strike to add legs directly to your strategy
+                        Click B or S on any strike to add, switch, or remove legs in your strategy
                       </span>
                     </div>
                     <button
