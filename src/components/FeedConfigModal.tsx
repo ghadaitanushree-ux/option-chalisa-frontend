@@ -15,6 +15,8 @@ import {
   buildBackendHeaders,
   deriveOptionChainWsUrl,
   getDefaultBackendRestUrl,
+  resolveActiveUpstoxSessionId,
+  sanitizeWebSocketUrl,
 } from '../utils/backendConfig';
 
 interface FeedConfigModalProps {
@@ -118,6 +120,7 @@ export const FeedConfigModal: React.FC<FeedConfigModalProps> = ({
       try {
         const res = await fetch(url, {
           method: 'GET',
+          credentials: 'include',
           headers,
           signal: controller.signal,
         });
@@ -166,7 +169,7 @@ export const FeedConfigModal: React.FC<FeedConfigModalProps> = ({
   };
 
   const testWebSocketEndpoint = (rawWs: string, token: string, cid: string): Promise<EndpointCheckStatus> => {
-    const cleanWs = rawWs.trim();
+    const cleanWs = sanitizeWebSocketUrl(rawWs.trim());
     if (!cleanWs) {
       return Promise.resolve({
         state: 'FAIL',
@@ -214,13 +217,15 @@ export const FeedConfigModal: React.FC<FeedConfigModalProps> = ({
 
         socket.onopen = () => {
           const latency = Math.round(performance.now() - startedAt);
-          if (token.trim() || cid.trim()) {
+          const sessionId = resolveActiveUpstoxSessionId();
+          if (sessionId || token.trim() || cid.trim()) {
             try {
               socket?.send(
                 JSON.stringify({
                   type: 'PING',
-                  token: token.trim(),
-                  clientId: cid.trim(),
+                  ...(sessionId ? { session_id: sessionId } : {}),
+                  ...(token.trim() ? { token: token.trim() } : {}),
+                  ...(cid.trim() ? { clientId: cid.trim() } : {}),
                 })
               );
             } catch {

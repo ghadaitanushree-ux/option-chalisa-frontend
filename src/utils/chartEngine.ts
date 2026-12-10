@@ -1077,7 +1077,7 @@ export async function fetchBackendSymbolSnapshot(
   try {
     const expRes = await fetch(
       `${cleanBase}/api/expiries?symbol=${encodeURIComponent(sym)}`,
-      { headers, signal: AbortSignal.timeout(2500) }
+      { credentials: 'include', headers, signal: AbortSignal.timeout(2500) }
     );
     if (expRes.ok) {
       const expJson = await expRes.json();
@@ -1099,7 +1099,7 @@ export async function fetchBackendSymbolSnapshot(
       `${cleanBase}/api/option-chain?symbol=${encodeURIComponent(
         sym
       )}&expiry=${encodeURIComponent(normalizedExp)}`,
-      { headers, signal: AbortSignal.timeout(3000) }
+      { credentials: 'include', headers, signal: AbortSignal.timeout(3000) }
     );
     if (!res.ok) return null;
     const json = await res.json();

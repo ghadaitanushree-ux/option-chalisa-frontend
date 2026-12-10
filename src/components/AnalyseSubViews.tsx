@@ -1349,7 +1349,7 @@ export const TechnicalSignalsView: React.FC<TechnicalSignalsViewProps> = ({
       symbol
     )}&instrument=SPOT&interval=${encodeURIComponent(tfParam)}`;
 
-    fetch(url, { headers, signal: controller.signal })
+    fetch(url, { credentials: 'include', headers, signal: controller.signal })
       .then(async (res) => {
         if (!res.ok) return null;
         return res.json();

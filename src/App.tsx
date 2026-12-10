@@ -113,22 +113,29 @@ import {
 } from './data/fnoInstruments';
 import {
   buildBackendHeaders,
+  clearStoredUpstoxSessionId,
   clearStoredUpstoxToken,
   clearStoredUserProfile,
-  consumeUpstoxTokenFromHash,
+  consumeUpstoxAuthFromHash,
   deriveOptionChainWsUrl,
+  exchangeUpstoxSessionCode,
   fetchUpstoxUserProfile,
   getDefaultBackendRestUrl,
   getStoredFeedConfig,
   getStoredUpstoxLoggedOut,
+  getStoredUpstoxSessionId,
   getStoredUpstoxToken,
   getStoredUserForcedMock,
   getStoredUserProfile,
+  logoutBackendSession,
   normalizeRestBaseUrl,
   requestUpstoxLoginUrl,
+  resolveActiveUpstoxSessionId,
   restoreBackendUpstoxSession,
+  sanitizeWebSocketUrl,
   setStoredFeedConfig,
   setStoredUpstoxLoggedOut,
+  setStoredUpstoxSessionId,
   setStoredUpstoxToken,
   setStoredUserForcedMock,
   setStoredUserProfile,
@@ -221,40 +228,54 @@ export default function App() {
   ]);
 
   const [upstoxToken, setUpstoxToken] = useState<string>(() => {
-    if (typeof window !== 'undefined' && window.location.hash) {
-      const rawHash = window.location.hash.startsWith('#')
-        ? window.location.hash.slice(1)
-        : window.location.hash;
-      const hashToken = (new URLSearchParams(rawHash).get('upstox_token') || '').trim();
-      if (hashToken) {
-        setStoredUpstoxToken(hashToken);
-        setStoredUpstoxLoggedOut(false);
-        setStoredUserForcedMock(false);
-        return hashToken;
-      }
+    const hashAuth = consumeUpstoxAuthFromHash();
+    if (hashAuth.token) {
+      return hashAuth.token;
     }
-    if (getStoredUpstoxLoggedOut()) return '';
+    if (getStoredUpstoxLoggedOut() && !hashAuth.code && !hashAuth.sessionId) {
+      return '';
+    }
     return getStoredUpstoxToken() || getStoredFeedConfig()?.apiToken || '';
   });
+  const [upstoxSessionId, setUpstoxSessionId] = useState<string>(() => {
+    const hashAuth = consumeUpstoxAuthFromHash();
+    if (hashAuth.sessionId) {
+      return hashAuth.sessionId;
+    }
+    if (getStoredUpstoxLoggedOut() && !hashAuth.code && !hashAuth.token) {
+      return '';
+    }
+    return getStoredUpstoxSessionId();
+  });
+  const [isExchangingSession, setIsExchangingSession] = useState<boolean>(() =>
+    Boolean(consumeUpstoxAuthFromHash().code)
+  );
   const [backendSessionActive, setBackendSessionActive] = useState<boolean>(() => {
+    const hashAuth = consumeUpstoxAuthFromHash();
+    if (hashAuth.sessionId || hashAuth.token) return true;
     if (getStoredUpstoxLoggedOut()) return false;
-    return getStoredUserProfile()?.source === 'BACKEND_SESSION';
+    return (
+      Boolean(getStoredUpstoxSessionId()) ||
+      getStoredUserProfile()?.source === 'BACKEND_SESSION'
+    );
   });
   const [userProfile, setUserProfile] = useState<UserProfile | null>(() => {
-    if (typeof window !== 'undefined' && window.location.hash) {
-      const rawHash = window.location.hash.startsWith('#')
-        ? window.location.hash.slice(1)
-        : window.location.hash;
-      const hashToken = (new URLSearchParams(rawHash).get('upstox_token') || '').trim();
-      if (hashToken) {
-        return getStoredUserProfile();
-      }
+    const hashAuth = consumeUpstoxAuthFromHash();
+    if (hashAuth.profile) {
+      return hashAuth.profile;
     }
-    if (getStoredUpstoxLoggedOut()) return null;
+    if (getStoredUpstoxLoggedOut() && !hashAuth.code && !hashAuth.token && !hashAuth.sessionId) {
+      return null;
+    }
     const storedToken =
       getStoredUpstoxToken() || getStoredFeedConfig()?.apiToken || '';
+    const storedSession = getStoredUpstoxSessionId();
     const storedProfile = getStoredUserProfile();
-    if (storedToken || storedProfile?.source === 'BACKEND_SESSION') {
+    if (
+      storedToken ||
+      storedSession ||
+      storedProfile?.source === 'BACKEND_SESSION'
+    ) {
       return storedProfile;
     }
     return null;
@@ -361,6 +382,7 @@ export default function App() {
   const ordersRef = useRef(orders);
   const draftPortfoliosRef = useRef(draftPortfolios);
   const fnoInstrumentsRef = useRef(fnoInstruments);
+  const upstoxSessionIdRef = useRef(upstoxSessionId);
 
   oiAlertConfigRef.current = oiAlertConfig;
   isOiDrawerOpenRef.current = isOiDrawerOpen;
@@ -378,38 +400,90 @@ export default function App() {
   ordersRef.current = orders;
   draftPortfoliosRef.current = draftPortfolios;
   fnoInstrumentsRef.current = fnoInstruments;
+  upstoxSessionIdRef.current = upstoxSessionId;
 
   const upstoxConnected = Boolean(
-    upstoxToken.trim() || feedConfig.apiToken.trim() || backendSessionActive
+    upstoxToken.trim() ||
+      upstoxSessionId.trim() ||
+      feedConfig.apiToken.trim() ||
+      backendSessionActive
   );
 
   const isLiveFeedActive =
     feedMode === 'LIVE' &&
     (liveStatus === 'CONNECTED' || liveStatus === 'REST_POLLING' || oiWsConnected);
 
-  // Clean #upstox_token=... / #upstox_auth_error=... from URL hash on mount
+  // Consume #upstox_code=... / #upstox_token=... / #upstox_auth_error=... from URL hash and exchange code for session
   useEffect(() => {
-    const { token, authError, profile } = consumeUpstoxTokenFromHash();
+    const { code, token, sessionId, authError, profile } =
+      consumeUpstoxAuthFromHash();
+    if (authError) {
+      setUpstoxAuthError(`Upstox login error: ${authError}`);
+    }
     if (token) {
       setStoredUpstoxLoggedOut(false);
       setStoredUserForcedMock(false);
       setUpstoxToken(token);
       setBackendSessionActive(true);
-      if (profile) {
-        setUserProfile(profile);
-        setStoredUserProfile(profile);
-      }
       setUpstoxAuthError(null);
       userForcedMockRef.current = false;
-    } else if (authError) {
-      setUpstoxAuthError(`Upstox login error: ${authError}`);
+    }
+    if (sessionId) {
+      setStoredUpstoxLoggedOut(false);
+      setStoredUserForcedMock(false);
+      upstoxSessionIdRef.current = sessionId;
+      setUpstoxSessionId(sessionId);
+      setBackendSessionActive(true);
+      setUpstoxAuthError(null);
+      userForcedMockRef.current = false;
+    }
+    if (profile) {
+      setUserProfile(profile);
+      setStoredUserProfile(profile);
+    }
+    if (code) {
+      setIsExchangingSession(true);
+      setUpstoxAuthError(null);
+      userForcedMockRef.current = false;
+      let cancelled = false;
+      void exchangeUpstoxSessionCode(feedConfigRef.current.restUrl, code).then(
+        (exchanged) => {
+          if (cancelled) return;
+          setIsExchangingSession(false);
+          if (!exchanged.ok) {
+            setUpstoxAuthError(
+              exchanged.error ||
+                'Failed to exchange Upstox authorization code for a session.'
+            );
+            return;
+          }
+          setBackendSessionActive(true);
+          if (exchanged.sessionId) {
+            upstoxSessionIdRef.current = exchanged.sessionId;
+            setUpstoxSessionId(exchanged.sessionId);
+          }
+          if (exchanged.token) {
+            setUpstoxToken(exchanged.token);
+          }
+          if (exchanged.profile) {
+            setUserProfile(exchanged.profile);
+            setStoredUserProfile(exchanged.profile);
+          }
+        }
+      );
+      return () => {
+        cancelled = true;
+      };
     }
   }, []);
 
-  // Sync dynamic user profile from active Upstox token or configured backend session
+  // Sync dynamic user profile from active Upstox session/token or backend cookie session
   useEffect(() => {
+    if (isExchangingSession) return;
+
     const activeAuthToken = (upstoxToken || feedConfig.apiToken).trim();
-    if (getStoredUpstoxLoggedOut() && !activeAuthToken) {
+    const activeSessionId = resolveActiveUpstoxSessionId(upstoxSessionId);
+    if (getStoredUpstoxLoggedOut() && !activeAuthToken && !activeSessionId) {
       setBackendSessionActive(false);
       setUserProfile(null);
       clearStoredUserProfile();
@@ -422,7 +496,8 @@ export default function App() {
       void fetchUpstoxUserProfile(
         feedConfig.restUrl,
         activeAuthToken,
-        feedConfig.clientId
+        feedConfig.clientId,
+        activeSessionId
       ).then((loaded) => {
         if (cancelled || !loaded) return;
         setUserProfile((prev) => {
@@ -449,10 +524,19 @@ export default function App() {
       return;
     }
 
-    void restoreBackendUpstoxSession(cleanBase).then((session) => {
+    void restoreBackendUpstoxSession(
+      cleanBase,
+      undefined,
+      activeSessionId
+    ).then((session) => {
       if (cancelled) return;
       if (session.authenticated) {
         setBackendSessionActive(true);
+        if (session.sessionId) {
+          upstoxSessionIdRef.current = session.sessionId;
+          setStoredUpstoxSessionId(session.sessionId);
+          setUpstoxSessionId(session.sessionId);
+        }
         if (session.token) {
           setStoredUpstoxToken(session.token);
           setUpstoxToken(session.token);
@@ -462,6 +546,9 @@ export default function App() {
           setStoredUserProfile(session.profile);
         }
       } else if (session.reachable) {
+        upstoxSessionIdRef.current = '';
+        clearStoredUpstoxSessionId();
+        setUpstoxSessionId('');
         setBackendSessionActive(false);
         setUserProfile(null);
         clearStoredUserProfile();
@@ -471,7 +558,14 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [upstoxToken, feedConfig.apiToken, feedConfig.restUrl, feedConfig.clientId]);
+  }, [
+    isExchangingSession,
+    upstoxToken,
+    upstoxSessionId,
+    feedConfig.apiToken,
+    feedConfig.restUrl,
+    feedConfig.clientId,
+  ]);
 
   useEffect(() => {
     const syncClock = () => {
@@ -943,6 +1037,7 @@ export default function App() {
       const timeout = window.setTimeout(() => controller.abort(), 2500);
       try {
         const res = await fetch(`${baseUrl}?${params.toString()}`, {
+          credentials: 'include',
           headers,
           signal: controller.signal,
         });
@@ -970,8 +1065,10 @@ export default function App() {
         oiWsRef.current = null;
       }
 
-      const wsUrl = deriveOiAlertsWsUrl(
-        feedConfigRef.current.wsUrl || feedConfigRef.current.restUrl
+      const wsUrl = sanitizeWebSocketUrl(
+        deriveOiAlertsWsUrl(
+          feedConfigRef.current.wsUrl || feedConfigRef.current.restUrl
+        )
       );
       if (!wsUrl) {
         setOiWsConnected(false);
@@ -985,6 +1082,9 @@ export default function App() {
           if (cancelled) return;
           setOiWsConnected(true);
           const cfg = oiAlertConfigRef.current;
+          const activeSessionId = resolveActiveUpstoxSessionId(
+            upstoxSessionIdRef.current
+          );
           try {
             sock.send(
               JSON.stringify({
@@ -992,6 +1092,7 @@ export default function App() {
                 min_drop: cfg.minDrop,
                 max_drop: cfg.maxDrop,
                 indices: OI_ALERT_INDEX_LIST,
+                ...(activeSessionId ? { session_id: activeSessionId } : {}),
               })
             );
           } catch {
@@ -1095,7 +1196,11 @@ export default function App() {
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), 2500);
         try {
-          const res = await fetch(url, { headers, signal: controller.signal });
+          const res = await fetch(url, {
+            credentials: 'include',
+            headers,
+            signal: controller.signal,
+          });
           window.clearTimeout(timer);
           if (res.ok) {
             const json = await res.json();
@@ -1118,7 +1223,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [feedMode, feedConfig.restUrl, feedConfig.apiToken, upstoxToken, liveStatus]);
+  }, [feedMode, feedConfig.restUrl, feedConfig.apiToken, upstoxToken, upstoxSessionId, liveStatus]);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -1162,7 +1267,11 @@ export default function App() {
         const controller = new AbortController();
         const timeoutId = window.setTimeout(() => controller.abort(), 2500);
         try {
-          const res = await fetch(url, { headers, signal: controller.signal });
+          const res = await fetch(url, {
+            credentials: 'include',
+            headers,
+            signal: controller.signal,
+          });
           window.clearTimeout(timeoutId);
           if (res.ok) {
             const json = await res.json();
@@ -1213,7 +1322,11 @@ export default function App() {
         const timeoutId = window.setTimeout(() => controller.abort(), 3500);
 
         try {
-          const res = await fetch(url, { headers, signal: controller.signal });
+          const res = await fetch(url, {
+            credentials: 'include',
+            headers,
+            signal: controller.signal,
+          });
           window.clearTimeout(timeoutId);
 
           if (res.ok) {
@@ -1294,6 +1407,7 @@ export default function App() {
       const timeoutId = window.setTimeout(() => controller.abort(), 3500);
       try {
         const res = await fetch(`${cleanBase}/api/option-chain?${query}`, {
+          credentials: 'include',
           headers,
           signal: controller.signal,
         });
@@ -1360,7 +1474,7 @@ export default function App() {
           `${cleanBase}/api/candles?symbol=${encodeURIComponent(
             symUpper
           )}&instrument=SPOT&interval=1D`,
-          { headers, signal: controller.signal }
+          { credentials: 'include', headers, signal: controller.signal }
         );
         window.clearTimeout(timeoutId);
         if (!res.ok) return;
@@ -1608,13 +1722,19 @@ export default function App() {
   const sendWsSubscribe = useCallback((sym: string, expiryIso: string) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'SUBSCRIBE',
-            symbol: sym,
-            expiry: expiryIso,
-          })
+        const normalizedExp = normalizeExpiryToIso(expiryIso);
+        const activeSessionId = resolveActiveUpstoxSessionId(
+          upstoxSessionIdRef.current
         );
+        const frame: Record<string, unknown> = {
+          type: 'SUBSCRIBE',
+          symbol: sym,
+          expiry: normalizedExp || expiryIso,
+        };
+        if (activeSessionId) {
+          frame.session_id = activeSessionId;
+        }
+        wsRef.current.send(JSON.stringify(frame));
       } catch {
         // ignore send errors on closing socket
       }
@@ -1745,7 +1865,8 @@ export default function App() {
         );
         if (!isRetry) setLiveError(null);
 
-        const socket = new WebSocket(cfg.wsUrl.trim());
+        const safeWsUrl = sanitizeWebSocketUrl(cfg.wsUrl);
+        const socket = new WebSocket(safeWsUrl);
         wsRef.current = socket;
 
         socket.onopen = () => {
@@ -1754,17 +1875,26 @@ export default function App() {
           setLiveStatus('CONNECTED');
           setLiveError(null);
           const activeToken = cfg.apiToken.trim() || getStoredUpstoxToken();
-          socket.send(
-            JSON.stringify({
-              type: 'AUTH_SUBSCRIBE',
-              symbol: symbolRef.current,
-              expiry: normalizeExpiryToIso(
-                selectedExpiryRef.current.id || selectedExpiryRef.current.shortLabel
-              ),
-              token: activeToken,
-              clientId: cfg.clientId,
-            })
+          const activeSessionId = resolveActiveUpstoxSessionId(
+            upstoxSessionIdRef.current
           );
+          const authPayload: Record<string, unknown> = {
+            type: 'AUTH_SUBSCRIBE',
+            symbol: symbolRef.current,
+            expiry: normalizeExpiryToIso(
+              selectedExpiryRef.current.id || selectedExpiryRef.current.shortLabel
+            ),
+          };
+          if (activeSessionId) {
+            authPayload.session_id = activeSessionId;
+          }
+          if (activeToken) {
+            authPayload.token = activeToken;
+          }
+          if (cfg.clientId.trim()) {
+            authPayload.clientId = cfg.clientId.trim();
+          }
+          socket.send(JSON.stringify(authPayload));
         };
 
         socket.onmessage = (event) => {
@@ -1836,8 +1966,9 @@ export default function App() {
     return () => closeSocket();
   }, [closeSocket]);
 
-  // Auto-discover backend live option chain on mount and whenever Upstox token updates
+  // Auto-discover backend live option chain on mount and whenever Upstox session/token updates
   useEffect(() => {
+    if (isExchangingSession) return;
     let cancelled = false;
     const probeLocalBackend = async () => {
       const cfg = feedConfigRef.current;
@@ -1850,7 +1981,7 @@ export default function App() {
       try {
         const res = await fetch(
           `${cleanBase}/api/expiries?symbol=${encodeURIComponent(symbolRef.current)}`,
-          { headers, signal: controller.signal }
+          { credentials: 'include', headers, signal: controller.signal }
         );
         window.clearTimeout(timer);
         if (!cancelled && res.ok && !userForcedMockRef.current) {
@@ -1864,7 +1995,7 @@ export default function App() {
           return;
         }
         if (res.status === 401) {
-          // Backend reachable in Free Preview mode (no Upstox token yet)
+          // Backend reachable in Free Preview mode (no Upstox token/session yet)
           return;
         }
       } catch {
@@ -1877,7 +2008,7 @@ export default function App() {
       try {
         const res2 = await fetch(
           `${cleanBase}/api/option-chain?symbol=${encodeURIComponent(symbolRef.current)}`,
-          { headers, signal: controller2.signal }
+          { credentials: 'include', headers, signal: controller2.signal }
         );
         window.clearTimeout(timer2);
         if (!cancelled && res2.ok && !userForcedMockRef.current) {
@@ -1898,7 +2029,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [connectWebSocket, syncSymbolFromBackend, upstoxToken]);
+  }, [
+    isExchangingSession,
+    connectWebSocket,
+    syncSymbolFromBackend,
+    upstoxToken,
+    upstoxSessionId,
+  ]);
 
   const handleConnectUpstox = useCallback(async () => {
     setIsConnectingUpstox(true);
@@ -1918,10 +2055,21 @@ export default function App() {
   }, []);
 
   const handleDisconnectUpstox = useCallback(() => {
+    const currentToken = upstoxToken || feedConfigRef.current.apiToken;
+    const currentSession =
+      upstoxSessionIdRef.current || getStoredUpstoxSessionId();
+    void logoutBackendSession(
+      feedConfigRef.current.restUrl,
+      currentToken,
+      currentSession
+    );
     clearStoredUpstoxToken();
+    clearStoredUpstoxSessionId();
     clearStoredUserProfile();
     setStoredUpstoxLoggedOut(true);
+    upstoxSessionIdRef.current = '';
     setUpstoxToken('');
+    setUpstoxSessionId('');
     setBackendSessionActive(false);
     setUserProfile(null);
     setUpstoxAuthError(null);
@@ -1946,7 +2094,7 @@ export default function App() {
     setFeedMode('MOCK');
     setLiveStatus('MOCK');
     setLiveError(null);
-  }, [closeSocket]);
+  }, [closeSocket, upstoxToken]);
 
   const handleChangeFeedMode = (mode: FeedMode) => {
     liveOiBaselineRef.current.clear();
@@ -3382,22 +3530,27 @@ export default function App() {
         liveStatus={liveStatus}
         liveError={liveError}
         onConnectLive={(nextCfg) => {
+          const sanitizedCfg: FeedConfig = {
+            ...nextCfg,
+            restUrl: nextCfg.restUrl.trim().replace(/\/+$/, ''),
+            wsUrl: sanitizeWebSocketUrl(nextCfg.wsUrl),
+          };
           liveOiBaselineRef.current.clear();
           userForcedMockRef.current = false;
           setStoredUserForcedMock(false);
           setManualSnapshotBanner(null);
-          setFeedConfig(nextCfg);
-          feedConfigRef.current = nextCfg;
-          setStoredFeedConfig(nextCfg);
-          if (nextCfg.apiToken.trim()) {
+          setFeedConfig(sanitizedCfg);
+          feedConfigRef.current = sanitizedCfg;
+          setStoredFeedConfig(sanitizedCfg);
+          if (sanitizedCfg.apiToken.trim()) {
             setStoredUpstoxLoggedOut(false);
-            setStoredUpstoxToken(nextCfg.apiToken);
-            setUpstoxToken(nextCfg.apiToken.trim());
+            setStoredUpstoxToken(sanitizedCfg.apiToken);
+            setUpstoxToken(sanitizedCfg.apiToken.trim());
           }
           setFeedMode('LIVE');
-          connectWebSocket(nextCfg, false);
+          connectWebSocket(sanitizedCfg, false);
           const seq = ++syncSeqRef.current;
-          void syncSymbolFromBackend(symbolRef.current, nextCfg, seq);
+          void syncSymbolFromBackend(symbolRef.current, sanitizedCfg, seq);
         }}
         onDisconnectLive={() => {
           liveOiBaselineRef.current.clear();

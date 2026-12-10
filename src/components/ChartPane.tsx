@@ -615,7 +615,11 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         activeController = controller;
         const timer = window.setTimeout(() => controller.abort(), 40000);
         try {
-          const res = await fetch(url, { headers, signal: controller.signal });
+          const res = await fetch(url, {
+            credentials: 'include',
+            headers,
+            signal: controller.signal,
+          });
           window.clearTimeout(timer);
           if (cancelled) return;
 

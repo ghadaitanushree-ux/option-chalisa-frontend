@@ -1,6 +1,7 @@
 import { FeedConfig, UserProfile } from '../types/options';
 
 export const UPSTOX_TOKEN_STORAGE_KEY = 'upstox_access_token';
+export const UPSTOX_SESSION_STORAGE_KEY = 'upstox_session_id';
 export const USER_PROFILE_STORAGE_KEY = 'option_chalisa_user_profile';
 export const FEED_CONFIG_STORAGE_KEY = 'option_chalisa_feed_config';
 export const UPSTOX_LOGGED_OUT_STORAGE_KEY = 'option_chalisa_upstox_logged_out';
@@ -103,6 +104,22 @@ export function deriveOiAlertsWsUrl(restOrWsUrl?: string): string {
   }
 }
 
+export function sanitizeWebSocketUrl(rawWsUrl?: string): string {
+  const trimmed = (rawWsUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    parsed.searchParams.delete('token');
+    parsed.searchParams.delete('access_token');
+    parsed.searchParams.delete('upstox_token');
+    return parsed.toString();
+  } catch {
+    return trimmed
+      .replace(/([?&])(token|access_token|upstox_token)=[^&#]*/gi, '$1')
+      .replace(/[?&]+$/, '');
+  }
+}
+
 export function getStoredUpstoxToken(): string {
   if (typeof window === 'undefined') return '';
   try {
@@ -130,6 +147,38 @@ export function clearStoredUpstoxToken(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(UPSTOX_TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getStoredUpstoxSessionId(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (window.localStorage.getItem(UPSTOX_SESSION_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredUpstoxSessionId(sessionId: string): void {
+  if (typeof window === 'undefined') return;
+  const clean = sessionId.trim();
+  try {
+    if (clean) {
+      window.localStorage.setItem(UPSTOX_SESSION_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(UPSTOX_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearStoredUpstoxSessionId(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(UPSTOX_SESSION_STORAGE_KEY);
   } catch {
     // ignore storage errors
   }
@@ -192,8 +241,9 @@ export function getStoredFeedConfig(): FeedConfig | null {
       typeof parsed.restUrl === 'string'
         ? parsed.restUrl.trim().replace(/\/+$/, '')
         : '';
-    const wsUrl =
-      typeof parsed.wsUrl === 'string' ? parsed.wsUrl.trim() : '';
+    const wsUrl = sanitizeWebSocketUrl(
+      typeof parsed.wsUrl === 'string' ? parsed.wsUrl.trim() : ''
+    );
     const apiToken =
       typeof parsed.apiToken === 'string' ? parsed.apiToken.trim() : '';
     const clientId =
@@ -221,7 +271,7 @@ export function setStoredFeedConfig(config: FeedConfig | null): void {
     }
     const clean: FeedConfig = {
       restUrl: (config.restUrl || '').trim().replace(/\/+$/, ''),
-      wsUrl: (config.wsUrl || '').trim(),
+      wsUrl: sanitizeWebSocketUrl((config.wsUrl || '').trim()),
       apiToken: (config.apiToken || '').trim(),
       clientId: (config.clientId || '').trim(),
     };
@@ -396,22 +446,52 @@ export function decodeUpstoxJwtProfile(token: string): UserProfile | null {
   }
 }
 
-export function consumeUpstoxTokenFromHash(): {
+export interface ConsumedHashAuthResult {
+  code: string | null;
   token: string | null;
+  sessionId: string | null;
   authError: string | null;
   profile: UserProfile | null;
-} {
+}
+
+let cachedConsumedAuthHash: ConsumedHashAuthResult | null = null;
+const inFlightCodeExchanges = new Map<
+  string,
+  Promise<{
+    ok: boolean;
+    sessionId?: string;
+    token?: string;
+    profile?: UserProfile | null;
+    error?: string;
+  }>
+>();
+
+export function consumeUpstoxAuthFromHash(): ConsumedHashAuthResult {
   if (typeof window === 'undefined') {
-    return { token: null, authError: null, profile: null };
+    return { code: null, token: null, sessionId: null, authError: null, profile: null };
   }
   const rawHash = window.location.hash || '';
   if (!rawHash || rawHash.length <= 1) {
-    return { token: null, authError: null, profile: null };
+    return (
+      cachedConsumedAuthHash || {
+        code: null,
+        token: null,
+        sessionId: null,
+        authError: null,
+        profile: null,
+      }
+    );
   }
 
   const hashBody = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
   const params = new URLSearchParams(hashBody);
+  const hashCode = (params.get('upstox_code') || '').trim();
   const hashToken = (params.get('upstox_token') || '').trim();
+  const hashSessionId = (
+    params.get('upstox_session_id') ||
+    params.get('session_id') ||
+    ''
+  ).trim();
   const hashError = (params.get('upstox_auth_error') || '').trim();
   const hashUserName = (
     params.get('upstox_user_name') ||
@@ -426,14 +506,27 @@ export function consumeUpstoxTokenFromHash(): {
   ).trim();
   const hashEmail = (params.get('email') || '').trim();
 
-  if (!hashToken && !hashError) {
-    return { token: null, authError: null, profile: null };
+  if (!hashCode && !hashToken && !hashSessionId && !hashError) {
+    return (
+      cachedConsumedAuthHash || {
+        code: null,
+        token: null,
+        sessionId: null,
+        authError: null,
+        profile: null,
+      }
+    );
   }
 
-  if (hashToken) {
-    setStoredUpstoxToken(hashToken);
+  if (hashCode || hashToken || hashSessionId) {
     setStoredUpstoxLoggedOut(false);
     setStoredUserForcedMock(false);
+  }
+  if (hashToken) {
+    setStoredUpstoxToken(hashToken);
+  }
+  if (hashSessionId) {
+    setStoredUpstoxSessionId(hashSessionId);
   }
 
   let hashProfile: UserProfile | null = null;
@@ -450,11 +543,11 @@ export function consumeUpstoxTokenFromHash(): {
     setStoredUserProfile(hashProfile);
   }
 
+  // Clear sensitive OAuth params from URL immediately once captured
   try {
     const cleanUrl = `${window.location.pathname}${window.location.search}`;
     window.history.replaceState(null, '', cleanUrl || '/');
   } catch {
-    // fallback if replaceState fails
     try {
       window.location.hash = '';
     } catch {
@@ -462,10 +555,27 @@ export function consumeUpstoxTokenFromHash(): {
     }
   }
 
-  return {
+  cachedConsumedAuthHash = {
+    code: hashCode || null,
     token: hashToken || null,
+    sessionId: hashSessionId || null,
     authError: hashError || null,
     profile: hashProfile,
+  };
+
+  return cachedConsumedAuthHash;
+}
+
+export function consumeUpstoxTokenFromHash(): {
+  token: string | null;
+  authError: string | null;
+  profile: UserProfile | null;
+} {
+  const res = consumeUpstoxAuthFromHash();
+  return {
+    token: res.token,
+    authError: res.authError,
+    profile: res.profile,
   };
 }
 
@@ -475,12 +585,23 @@ export function resolveActiveUpstoxToken(explicitToken?: string): string {
   return getStoredUpstoxToken();
 }
 
+export function resolveActiveUpstoxSessionId(explicitSessionId?: string): string {
+  const manual = (explicitSessionId || '').trim();
+  if (manual) return manual;
+  return getStoredUpstoxSessionId();
+}
+
 export function buildBackendHeaders(
   explicitToken?: string,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  explicitSessionId?: string
 ): Record<string, string> {
   const headers: Record<string, string> = { ...(extraHeaders || {}) };
   const token = resolveActiveUpstoxToken(explicitToken);
+  const sessionId = resolveActiveUpstoxSessionId(explicitSessionId);
+  if (sessionId) {
+    headers['X-Upstox-Session'] = sessionId;
+  }
   if (token) {
     headers['X-Upstox-Token'] = token;
     headers['Authorization'] = `Bearer ${token}`;
@@ -488,29 +609,159 @@ export function buildBackendHeaders(
   return headers;
 }
 
+export async function exchangeUpstoxSessionCode(
+  restUrl: string | undefined,
+  code: string
+): Promise<{
+  ok: boolean;
+  sessionId?: string;
+  token?: string;
+  profile?: UserProfile | null;
+  error?: string;
+}> {
+  const cleanCode = code.trim();
+  if (!cleanCode) {
+    return { ok: false, error: 'Missing OAuth exchange code.' };
+  }
+
+  const cleanBase = normalizeRestBaseUrl(restUrl);
+  if (!cleanBase) {
+    return {
+      ok: false,
+      error:
+        'Backend REST API URL is not configured. Set VITE_API_URL or configure it in Feed & WebSocket Settings.',
+    };
+  }
+
+  const existingPromise = inFlightCodeExchanges.get(cleanCode);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const promise = (async () => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
+    try {
+      const res = await fetch(`${cleanBase}/api/auth/session/exchange`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: cleanCode }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timer);
+
+      if (!res.ok) {
+        let detail = '';
+        try {
+          const errJson = (await res.json()) as Record<string, unknown>;
+          detail = String(
+            errJson.detail || errJson.error || errJson.message || ''
+          ).trim();
+        } catch {
+          // ignore non-JSON body
+        }
+        return {
+          ok: false,
+          error:
+            detail ||
+            `Session exchange failed with HTTP ${res.status} at ${cleanBase}/api/auth/session/exchange.`,
+        };
+      }
+
+      const json = (await res.json()) as Record<string, unknown>;
+      const nested =
+        (json?.data && typeof json.data === 'object'
+          ? (json.data as Record<string, unknown>)
+          : null) || json;
+
+      const sessionId = String(
+        json?.session_id ||
+          json?.sessionId ||
+          nested?.session_id ||
+          nested?.sessionId ||
+          ''
+      ).trim();
+
+      const accessToken = String(
+        json?.access_token ||
+          json?.upstox_token ||
+          json?.token ||
+          nested?.access_token ||
+          nested?.upstox_token ||
+          nested?.token ||
+          ''
+      ).trim();
+
+      const parsedProfile = parseUserProfilePayload(json, 'BACKEND_SESSION');
+
+      setStoredUpstoxLoggedOut(false);
+      setStoredUserForcedMock(false);
+      if (sessionId) {
+        setStoredUpstoxSessionId(sessionId);
+      }
+      if (accessToken) {
+        setStoredUpstoxToken(accessToken);
+      }
+      if (parsedProfile) {
+        setStoredUserProfile(parsedProfile);
+      }
+
+      return {
+        ok: true,
+        sessionId: sessionId || undefined,
+        token: accessToken || undefined,
+        profile: parsedProfile,
+      };
+    } catch (err) {
+      window.clearTimeout(timer);
+      return {
+        ok: false,
+        error:
+          err instanceof DOMException && err.name === 'AbortError'
+            ? `Timed out exchanging Upstox session at ${cleanBase}/api/auth/session/exchange.`
+            : `Failed to reach ${cleanBase}/api/auth/session/exchange.`,
+      };
+    }
+  })();
+
+  inFlightCodeExchanges.set(cleanCode, promise);
+  return promise;
+}
+
 export async function fetchUpstoxUserProfile(
   restUrl?: string,
   explicitToken?: string,
-  clientId?: string
+  clientId?: string,
+  explicitSessionId?: string
 ): Promise<UserProfile | null> {
   const activeToken = resolveActiveUpstoxToken(explicitToken);
+  const activeSessionId = resolveActiveUpstoxSessionId(explicitSessionId);
   const cleanClientId = (clientId || '').trim();
-  if (!activeToken) return null;
-
   const cleanBase = normalizeRestBaseUrl(restUrl);
-  const headers = buildBackendHeaders(activeToken);
 
-  // 1. Try backend session/profile endpoints first when a backend URL is configured
+  if (!activeToken && !activeSessionId && !cleanBase) return null;
+
+  const headers = buildBackendHeaders(activeToken, undefined, activeSessionId);
+
+  // 1. Try backend session/profile endpoints first (with credentials: 'include' for oc_session cookie)
   if (cleanBase) {
     for (const url of [
       `${cleanBase}/api/auth/upstox/profile`,
+      `${cleanBase}/api/auth/upstox/session`,
       `${cleanBase}/api/user/profile`,
       `${cleanBase}/api/profile`,
     ]) {
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), 3000);
       try {
-        const res = await fetch(url, { headers, signal: controller.signal });
+        const res = await fetch(url, {
+          credentials: 'include',
+          headers,
+          signal: controller.signal,
+        });
         window.clearTimeout(timer);
         if (res.ok) {
           const json = await res.json();
@@ -521,6 +772,26 @@ export async function fetchUpstoxUserProfile(
         window.clearTimeout(timer);
       }
     }
+  }
+
+  if (!activeToken) {
+    if (activeSessionId && cleanClientId) {
+      return {
+        name: cleanClientId,
+        initials: computeUserInitials(cleanClientId, 'UP'),
+        userId: cleanClientId,
+        broker: 'UPSTOX',
+        source: 'CLIENT_ID',
+      };
+    }
+    return activeSessionId
+      ? {
+          name: 'Upstox Trader',
+          initials: 'UP',
+          broker: 'UPSTOX',
+          source: 'CLIENT_ID',
+        }
+      : null;
   }
 
   // 2. Try Upstox official v2 profile endpoint directly with user's Bearer token
@@ -572,19 +843,25 @@ export async function fetchUpstoxUserProfile(
 
 export async function restoreBackendUpstoxSession(
   restUrl?: string,
-  explicitToken?: string
+  explicitToken?: string,
+  explicitSessionId?: string
 ): Promise<{
   profile: UserProfile | null;
+  sessionId?: string;
   token?: string;
   authenticated: boolean;
   reachable: boolean;
 }> {
   const cleanBase = normalizeRestBaseUrl(restUrl);
-  if (!cleanBase || (!explicitToken && getStoredUpstoxLoggedOut())) {
+  const activeSession = resolveActiveUpstoxSessionId(explicitSessionId);
+  if (
+    !cleanBase ||
+    (!explicitToken && !activeSession && getStoredUpstoxLoggedOut())
+  ) {
     return { profile: null, authenticated: false, reachable: false };
   }
 
-  const headers = buildBackendHeaders(explicitToken);
+  const headers = buildBackendHeaders(explicitToken, undefined, activeSession);
   let sawReachableUnauth = false;
 
   for (const url of [
@@ -595,7 +872,11 @@ export async function restoreBackendUpstoxSession(
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 3000);
     try {
-      const res = await fetch(url, { headers, signal: controller.signal });
+      const res = await fetch(url, {
+        credentials: 'include',
+        headers,
+        signal: controller.signal,
+      });
       window.clearTimeout(timer);
       if (res.status === 401 || res.status === 403) {
         sawReachableUnauth = true;
@@ -618,6 +899,13 @@ export async function restoreBackendUpstoxSession(
           (json?.data && typeof json.data === 'object'
             ? (json.data as Record<string, unknown>)
             : null) || json;
+        const sessionId = String(
+          json?.session_id ||
+            json?.sessionId ||
+            nested?.session_id ||
+            nested?.sessionId ||
+            ''
+        ).trim();
         const sessionToken = String(
           json?.access_token ||
             json?.upstox_token ||
@@ -628,9 +916,10 @@ export async function restoreBackendUpstoxSession(
             ''
         ).trim();
         const profile = parseUserProfilePayload(json, 'BACKEND_SESSION');
-        if (profile || sessionToken) {
+        if (profile || sessionToken || sessionId) {
           return {
             profile,
+            sessionId: sessionId || undefined,
             token: sessionToken || undefined,
             authenticated: true,
             reachable: true,
@@ -649,6 +938,30 @@ export async function restoreBackendUpstoxSession(
   };
 }
 
+export async function logoutBackendSession(
+  restUrl?: string,
+  explicitToken?: string,
+  explicitSessionId?: string
+): Promise<void> {
+  const cleanBase = normalizeRestBaseUrl(restUrl);
+  if (!cleanBase) return;
+  const headers = buildBackendHeaders(explicitToken, undefined, explicitSessionId);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 4000);
+  try {
+    await fetch(`${cleanBase}/api/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      signal: controller.signal,
+    });
+  } catch {
+    // ignore network errors so client logout always completes
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function requestUpstoxLoginUrl(
   restUrl?: string
 ): Promise<{ ok: boolean; authUrl?: string; error?: string }> {
@@ -665,6 +978,7 @@ export async function requestUpstoxLoginUrl(
   try {
     const res = await fetch(`${cleanBase}/api/auth/upstox/login`, {
       method: 'GET',
+      credentials: 'include',
       headers: buildBackendHeaders(),
       signal: controller.signal,
     });

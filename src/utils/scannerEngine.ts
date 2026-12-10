@@ -725,6 +725,7 @@ export async function fetchBackendScannerPresets(
   const timer = window.setTimeout(() => controller.abort(), 10000);
   try {
     const res = await fetch(`${cleanBase}/api/scanner/presets`, {
+      credentials: 'include',
       headers,
       signal: controller.signal,
     });
@@ -815,6 +816,7 @@ export async function fetchBackendScannerMeta(
   const timer = window.setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(`${cleanBase}/api/scanner/meta`, {
+      credentials: 'include',
       headers,
       signal: controller.signal,
     });
@@ -1413,6 +1415,7 @@ async function probeBackendReachable(
   const timer = window.setTimeout(() => controller.abort(), 3500);
   try {
     const res = await fetch(`${cleanBase}/health`, {
+      credentials: 'include',
       headers,
       signal: controller.signal,
     });
@@ -1471,6 +1474,7 @@ export async function runLiveScanner(params: {
   try {
     const res = await fetch(`${cleanBase}/api/scanner/run`, {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: JSON.stringify(payload),
       signal: controller.signal,
