@@ -552,7 +552,7 @@ export default function App() {
           setUserProfile(session.profile);
           setStoredUserProfile(session.profile);
         }
-      } else if (session.authenticated) {
+      } else if (session.notFound) {
         setUserProfile(null);
         clearStoredUserProfile();
       } else if (session.reachable) {
@@ -2907,8 +2907,8 @@ export default function App() {
             <div
               role="status"
               className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs ${liveStatus === 'REST_POLLING'
-                ? 'border-blue-200 bg-blue-50 text-blue-900'
-                : 'border-amber-200 bg-amber-50 text-amber-900'
+                  ? 'border-blue-200 bg-blue-50 text-blue-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
                 }`}
             >
               <span className="font-mono text-[11px]">{liveError}</span>
@@ -3000,8 +3000,8 @@ export default function App() {
                       type="button"
                       onClick={() => setTradeSubTool(toolKey)}
                       className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${active
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                         }`}
                     >
                       {label}
@@ -3207,8 +3207,8 @@ export default function App() {
                       type="button"
                       onClick={() => setAnalyseSubTool(toolKey)}
                       className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${active
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                         }`}
                     >
                       {label}

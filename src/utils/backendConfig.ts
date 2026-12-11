@@ -361,21 +361,21 @@ export function parseUserProfilePayload(
 
   const rawName = String(
     nested.user_name ||
-      nested.userName ||
-      nested.full_name ||
-      nested.fullName ||
-      nested.display_name ||
-      nested.displayName ||
-      nested.name ||
-      ''
+    nested.userName ||
+    nested.full_name ||
+    nested.fullName ||
+    nested.display_name ||
+    nested.displayName ||
+    nested.name ||
+    ''
   ).trim();
   const userId = String(
     nested.user_id ||
-      nested.userId ||
-      nested.client_id ||
-      nested.clientId ||
-      nested.ucc ||
-      ''
+    nested.userId ||
+    nested.client_id ||
+    nested.clientId ||
+    nested.ucc ||
+    ''
   ).trim();
   const email = String(nested.email || '').trim();
   const broker = String(nested.broker || 'UPSTOX').trim();
@@ -406,10 +406,10 @@ export function decodeUpstoxJwtProfile(token: string): UserProfile | null {
     const jsonStr =
       typeof window !== 'undefined' && typeof window.atob === 'function'
         ? decodeURIComponent(
-            Array.from(window.atob(padded))
-              .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
-              .join('')
-          )
+          Array.from(window.atob(padded))
+            .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
+            .join('')
+        )
         : '';
     if (!jsonStr) return null;
     const claims = JSON.parse(jsonStr) as Record<string, unknown>;
@@ -419,10 +419,10 @@ export function decodeUpstoxJwtProfile(token: string): UserProfile | null {
       .trim();
     const name = String(
       claims.user_name ||
-        claims.userName ||
-        claims.name ||
-        combinedGiven ||
-        ''
+      claims.userName ||
+      claims.name ||
+      combinedGiven ||
+      ''
     ).trim();
     const userId = String(claims.user_id || claims.userId || claims.sub || '').trim();
     const email = String(claims.email || '').trim();
@@ -679,20 +679,20 @@ export async function exchangeUpstoxSessionCode(
 
       const sessionId = String(
         json?.session_id ||
-          json?.sessionId ||
-          nested?.session_id ||
-          nested?.sessionId ||
-          ''
+        json?.sessionId ||
+        nested?.session_id ||
+        nested?.sessionId ||
+        ''
       ).trim();
 
       const accessToken = String(
         json?.access_token ||
-          json?.upstox_token ||
-          json?.token ||
-          nested?.access_token ||
-          nested?.upstox_token ||
-          nested?.token ||
-          ''
+        json?.upstox_token ||
+        json?.token ||
+        nested?.access_token ||
+        nested?.upstox_token ||
+        nested?.token ||
+        ''
       ).trim();
 
       const parsedProfile = parseUserProfilePayload(json, 'BACKEND_SESSION');
@@ -742,7 +742,7 @@ export async function fetchUpstoxUserProfile(
   const cleanClientId = (clientId || '').trim();
   const cleanBase = normalizeRestBaseUrl(restUrl);
 
-  if (!activeToken && !activeSessionId && !cleanBase) return null;
+  if (!activeToken && !activeSessionId) return null;
 
   const headers = buildBackendHeaders(activeToken, undefined, activeSessionId);
 
@@ -763,6 +763,9 @@ export async function fetchUpstoxUserProfile(
           signal: controller.signal,
         });
         window.clearTimeout(timer);
+        if (res.status === 404) {
+          break;
+        }
         if (res.ok) {
           const json = await res.json();
           const parsed = parseUserProfilePayload(json, 'BACKEND_SESSION');
@@ -786,11 +789,11 @@ export async function fetchUpstoxUserProfile(
     }
     return activeSessionId
       ? {
-          name: 'Upstox Trader',
-          initials: 'UP',
-          broker: 'UPSTOX',
-          source: 'CLIENT_ID',
-        }
+        name: 'Upstox Trader',
+        initials: 'UP',
+        broker: 'UPSTOX',
+        source: 'CLIENT_ID',
+      }
       : null;
   }
 
@@ -851,18 +854,22 @@ export async function restoreBackendUpstoxSession(
   token?: string;
   authenticated: boolean;
   reachable: boolean;
+  notFound?: boolean;
 }> {
   const cleanBase = normalizeRestBaseUrl(restUrl);
+  const cleanExplicitToken = (explicitToken || '').trim();
   const activeSession = resolveActiveUpstoxSessionId(explicitSessionId);
-  if (
-    !cleanBase ||
-    (!explicitToken && !activeSession && getStoredUpstoxLoggedOut())
-  ) {
+  if (!cleanBase || (!cleanExplicitToken && !activeSession) || getStoredUpstoxLoggedOut()) {
     return { profile: null, authenticated: false, reachable: false };
   }
 
-  const headers = buildBackendHeaders(explicitToken, undefined, activeSession);
+  const headers = buildBackendHeaders(
+    cleanExplicitToken || undefined,
+    undefined,
+    activeSession
+  );
   let sawReachableUnauth = false;
+  let sawNotFound = false;
 
   for (const url of [
     `${cleanBase}/api/auth/upstox/profile`,
@@ -878,6 +885,10 @@ export async function restoreBackendUpstoxSession(
         signal: controller.signal,
       });
       window.clearTimeout(timer);
+      if (res.status === 404) {
+        sawNotFound = true;
+        break;
+      }
       if (res.status === 401 || res.status === 403) {
         sawReachableUnauth = true;
         continue;
@@ -901,19 +912,19 @@ export async function restoreBackendUpstoxSession(
             : null) || json;
         const sessionId = String(
           json?.session_id ||
-            json?.sessionId ||
-            nested?.session_id ||
-            nested?.sessionId ||
-            ''
+          json?.sessionId ||
+          nested?.session_id ||
+          nested?.sessionId ||
+          ''
         ).trim();
         const sessionToken = String(
           json?.access_token ||
-            json?.upstox_token ||
-            json?.token ||
-            nested?.access_token ||
-            nested?.upstox_token ||
-            nested?.token ||
-            ''
+          json?.upstox_token ||
+          json?.token ||
+          nested?.access_token ||
+          nested?.upstox_token ||
+          nested?.token ||
+          ''
         ).trim();
         const profile = parseUserProfilePayload(json, 'BACKEND_SESSION');
         if (profile || sessionToken || sessionId) {
@@ -935,6 +946,7 @@ export async function restoreBackendUpstoxSession(
     profile: null,
     authenticated: false,
     reachable: sawReachableUnauth,
+    notFound: sawNotFound && !sawReachableUnauth,
   };
 }
 
