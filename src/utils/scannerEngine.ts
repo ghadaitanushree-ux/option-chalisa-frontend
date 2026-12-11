@@ -1723,7 +1723,7 @@ export interface IndexAlignedMatchRow {
   volRatio: number;
   rsi: number;
   ema20: number;
-  vwap: number;
+  vwap: number | null;
 }
 
 export interface IndexAlignedScannerResult {
@@ -1855,6 +1855,7 @@ export async function runIndexAlignedScanner(params: {
         const sym = String(r.symbol || '').trim().toUpperCase();
         if (!sym) continue;
         const sideRaw = String(r.side || effectiveSide || 'BUY').toUpperCase();
+        const rawRowVwap = toFiniteNumberOrNull(r.vwap);
         matches.push({
           symbol: sym,
           name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : undefined,
@@ -1865,9 +1866,13 @@ export async function runIndexAlignedScanner(params: {
           volRatio: toFiniteNumber(r.vol_ratio, 0),
           rsi: toFiniteNumber(r.rsi, 0),
           ema20: toFiniteNumber(r.ema20, 0),
-          vwap: toFiniteNumber(r.vwap, 0),
+          vwap: rawRowVwap !== null && rawRowVwap > 0 ? rawRowVwap : null,
         });
       }
+
+      const rawIndexVwap = toFiniteNumberOrNull(json.index_vwap);
+      const safeIndexVwap =
+        rawIndexVwap !== null && rawIndexVwap > 0 ? rawIndexVwap : null;
 
       return {
         ok: true,
@@ -1882,7 +1887,7 @@ export async function runIndexAlignedScanner(params: {
         timeframe: parsedTf,
         indexClose: toFiniteNumberOrNull(json.index_close),
         indexEma20: toFiniteNumberOrNull(json.index_ema20),
-        indexVwap: toFiniteNumberOrNull(json.index_vwap),
+        indexVwap: safeIndexVwap,
         totalScanned: Math.max(0, Math.round(toFiniteNumber(json.total_scanned, 0))),
         universeSize: Math.max(0, Math.round(toFiniteNumber(json.universe_size, 0))),
         matchedCount: Math.max(

@@ -436,17 +436,21 @@ export const IndexAlignedScannerPanel: React.FC<
                 </strong>
               </span>
             )}
-            {result.indexVwap !== null && (
-              <span>
-                VWAP:{' '}
+            <span>
+              VWAP:{' '}
+              {result.indexVwap !== null && result.indexVwap > 0 ? (
                 <strong className="text-slate-900">
                   {result.indexVwap.toLocaleString('en-IN', {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2,
                   })}
                 </strong>
-              </span>
-            )}
+              ) : (
+                <span className="font-sans font-medium text-slate-500">
+                  N/A (Index Vol 0)
+                </span>
+              )}
+            </span>
             <span
               className={`font-sans font-semibold ${
                 result.source === 'UPSTOX_LIVE_SCANNER'
@@ -752,7 +756,10 @@ export const IndexAlignedScannerPanel: React.FC<
                       <div className="inline-flex items-center justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => handleOpenChart(row)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenChart(row);
+                          }}
                           className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:border-orange-400 hover:bg-orange-50 hover:text-orange-700"
                         >
                           <CandlestickChart
@@ -764,7 +771,10 @@ export const IndexAlignedScannerPanel: React.FC<
                         {onOpenSymbolOptionChain && (
                           <button
                             type="button"
-                            onClick={() => onOpenSymbolOptionChain(row.symbol)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenSymbolOptionChain(row.symbol);
+                            }}
                             className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:border-slate-400 hover:bg-slate-100 hover:text-slate-900"
                           >
                             <Layers

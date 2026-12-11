@@ -3282,8 +3282,10 @@ export default function App() {
                 feedConfig={feedConfig}
                 isMarketOpen={nseMarketStatus.isMarketOpen}
                 onOpenSymbolChart={(sym, scannerCtx) => {
-                  if (sym !== symbol) {
-                    handleChangeSymbol(sym);
+                  const cleanSym = sym.trim().toUpperCase();
+                  if (!cleanSym) return;
+                  if (cleanSym !== symbol) {
+                    handleChangeSymbol(cleanSym);
                   }
                   setCandleChartTarget({
                     mode: 'SPOT',
@@ -3296,7 +3298,13 @@ export default function App() {
                   if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
                 }}
                 onOpenSymbolOptionChain={(sym) => {
-                  handleChangeSymbol(sym);
+                  const cleanSym = sym.trim().toUpperCase();
+                  if (!cleanSym) return;
+                  if (cleanSym !== symbol) {
+                    handleChangeSymbol(cleanSym);
+                  }
+                  setIsFloatingChartOpen(false);
+                  setIsFloatingChartMinimized(false);
                   setActiveTab('OPTION_CHAIN');
                 }}
               />
