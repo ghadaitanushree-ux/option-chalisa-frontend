@@ -746,8 +746,8 @@ export async function fetchUpstoxUserProfile(
 
   const headers = buildBackendHeaders(activeToken, undefined, activeSessionId);
 
-  // 1. Try backend session/profile endpoints first (with credentials: 'include' for oc_session cookie)
-  if (cleanBase) {
+  // 1. Try backend session/profile endpoints first (only when activeToken is present)
+  if (cleanBase && activeToken) {
     for (const url of [
       `${cleanBase}/api/auth/upstox/profile`,
       `${cleanBase}/api/auth/upstox/session`,
@@ -859,7 +859,7 @@ export async function restoreBackendUpstoxSession(
   const cleanBase = normalizeRestBaseUrl(restUrl);
   const cleanExplicitToken = (explicitToken || '').trim();
   const activeSession = resolveActiveUpstoxSessionId(explicitSessionId);
-  if (!cleanBase || (!cleanExplicitToken && !activeSession) || getStoredUpstoxLoggedOut()) {
+  if (!cleanBase || !cleanExplicitToken || getStoredUpstoxLoggedOut()) {
     return { profile: null, authenticated: false, reachable: false };
   }
 
@@ -871,11 +871,7 @@ export async function restoreBackendUpstoxSession(
   let sawReachableUnauth = false;
   let sawNotFound = false;
 
-  for (const url of [
-    `${cleanBase}/api/auth/upstox/profile`,
-    `${cleanBase}/api/auth/upstox/session`,
-    `${cleanBase}/api/user/profile`,
-  ]) {
+  for (const url of [`${cleanBase}/api/auth/upstox/profile`]) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 3000);
     try {
@@ -887,7 +883,12 @@ export async function restoreBackendUpstoxSession(
       window.clearTimeout(timer);
       if (res.status === 404) {
         sawNotFound = true;
-        break;
+        return {
+          profile: null,
+          authenticated: false,
+          reachable: false,
+          notFound: true,
+        };
       }
       if (res.status === 401 || res.status === 403) {
         sawReachableUnauth = true;
