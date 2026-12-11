@@ -1707,3 +1707,253 @@ export function extractChartContextFromConditions(
   };
 }
 
+export type IndexAlignedSymbol = 'NIFTY' | 'BANKNIFTY' | 'SENSEX';
+export type IndexAlignedTimeframe = '15m' | '1H';
+export type IndexAlignedDirection = 'AUTO' | 'BULLISH' | 'BEARISH';
+export type IndexAlignedTrend = 'BULLISH' | 'BEARISH' | 'SIDEWAYS';
+export type IndexAlignedEffectiveSide = 'BUY' | 'SELL' | 'NONE';
+
+export interface IndexAlignedMatchRow {
+  symbol: string;
+  name?: string;
+  side: 'BUY' | 'SELL';
+  ltp: number;
+  chgPct: number;
+  volume: number;
+  volRatio: number;
+  rsi: number;
+  ema20: number;
+  vwap: number;
+}
+
+export interface IndexAlignedScannerResult {
+  ok: boolean;
+  backendReachable: boolean;
+  source: 'UPSTOX_LIVE_SCANNER' | 'FREE_PREVIEW' | string;
+  status: 'OK' | 'SIDEWAYS_SKIPPED' | string;
+  message?: string;
+  indexSymbol: IndexAlignedSymbol;
+  indexTrend: IndexAlignedTrend;
+  direction: IndexAlignedDirection;
+  effectiveSide: IndexAlignedEffectiveSide;
+  timeframe: IndexAlignedTimeframe;
+  indexClose: number | null;
+  indexEma20: number | null;
+  indexVwap: number | null;
+  totalScanned: number;
+  universeSize: number;
+  matchedCount: number;
+  partial: boolean;
+  elapsedMs?: number;
+  matches: IndexAlignedMatchRow[];
+  errorNote?: string;
+}
+
+function toFiniteNumberOrNull(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim()) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function toFiniteNumber(v: unknown, fallback = 0): number {
+  const n = toFiniteNumberOrNull(v);
+  return n !== null ? n : fallback;
+}
+
+export async function runIndexAlignedScanner(params: {
+  indexSymbol: IndexAlignedSymbol;
+  timeframe: IndexAlignedTimeframe;
+  direction: IndexAlignedDirection;
+  limit?: number;
+  feedConfig: FeedConfig;
+}): Promise<IndexAlignedScannerResult> {
+  const {
+    indexSymbol,
+    timeframe,
+    direction,
+    limit = 30,
+    feedConfig,
+  } = params;
+
+  const cleanBase = normalizeRestBaseUrl(feedConfig.restUrl);
+  if (!cleanBase) {
+    return {
+      ok: false,
+      backendReachable: false,
+      source: 'OFFLINE',
+      status: 'ERROR',
+      indexSymbol,
+      indexTrend: 'SIDEWAYS',
+      direction,
+      effectiveSide: 'NONE',
+      timeframe,
+      indexClose: null,
+      indexEma20: null,
+      indexVwap: null,
+      totalScanned: 0,
+      universeSize: 0,
+      matchedCount: 0,
+      partial: false,
+      matches: [],
+      errorNote:
+        'Backend REST API URL is not configured. Configure it in Feed & WebSocket Settings (or set VITE_API_URL) to run the live Index-Aligned Scanner.',
+    };
+  }
+
+  const headers = buildBackendHeaders(feedConfig.apiToken, {
+    'Content-Type': 'application/json',
+  });
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 50000);
+
+  try {
+    const res = await fetch(`${cleanBase}/api/scanner/index-aligned`, {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({
+        index_symbol: indexSymbol,
+        timeframe,
+        direction,
+        limit: Math.min(100, Math.max(1, Math.round(limit))),
+      }),
+      signal: controller.signal,
+    });
+
+    if (res.ok) {
+      const json = (await res.json()) as Record<string, unknown>;
+      const rawTrend = String(json.index_trend || 'SIDEWAYS').toUpperCase();
+      const indexTrend: IndexAlignedTrend =
+        rawTrend === 'BULLISH' || rawTrend === 'BEARISH'
+          ? rawTrend
+          : 'SIDEWAYS';
+
+      const rawSide = String(json.effective_side || 'NONE').toUpperCase();
+      const effectiveSide: IndexAlignedEffectiveSide =
+        rawSide === 'BUY' || rawSide === 'SELL' ? rawSide : 'NONE';
+
+      const rawDir = String(json.direction || direction).toUpperCase();
+      const parsedDirection: IndexAlignedDirection =
+        rawDir === 'BULLISH' || rawDir === 'BEARISH' ? rawDir : 'AUTO';
+
+      const rawIdx = String(json.index_symbol || indexSymbol).toUpperCase();
+      const parsedIdx: IndexAlignedSymbol =
+        rawIdx === 'BANKNIFTY' || rawIdx === 'SENSEX' ? rawIdx : 'NIFTY';
+
+      const rawTf = String(json.timeframe || timeframe);
+      const parsedTf: IndexAlignedTimeframe = rawTf === '1H' ? '1H' : '15m';
+
+      const rawMatches = Array.isArray(json.matches) ? json.matches : [];
+      const matches: IndexAlignedMatchRow[] = [];
+      for (const item of rawMatches) {
+        if (!item || typeof item !== 'object') continue;
+        const r = item as Record<string, unknown>;
+        const sym = String(r.symbol || '').trim().toUpperCase();
+        if (!sym) continue;
+        const sideRaw = String(r.side || effectiveSide || 'BUY').toUpperCase();
+        matches.push({
+          symbol: sym,
+          name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : undefined,
+          side: sideRaw === 'SELL' ? 'SELL' : 'BUY',
+          ltp: toFiniteNumber(r.ltp, 0),
+          chgPct: toFiniteNumber(r.chg_pct, 0),
+          volume: Math.max(0, Math.round(toFiniteNumber(r.volume, 0))),
+          volRatio: toFiniteNumber(r.vol_ratio, 0),
+          rsi: toFiniteNumber(r.rsi, 0),
+          ema20: toFiniteNumber(r.ema20, 0),
+          vwap: toFiniteNumber(r.vwap, 0),
+        });
+      }
+
+      return {
+        ok: true,
+        backendReachable: true,
+        source: String(json.source || 'UPSTOX_LIVE_SCANNER'),
+        status: String(json.status || 'OK'),
+        message: typeof json.message === 'string' ? json.message : undefined,
+        indexSymbol: parsedIdx,
+        indexTrend,
+        direction: parsedDirection,
+        effectiveSide,
+        timeframe: parsedTf,
+        indexClose: toFiniteNumberOrNull(json.index_close),
+        indexEma20: toFiniteNumberOrNull(json.index_ema20),
+        indexVwap: toFiniteNumberOrNull(json.index_vwap),
+        totalScanned: Math.max(0, Math.round(toFiniteNumber(json.total_scanned, 0))),
+        universeSize: Math.max(0, Math.round(toFiniteNumber(json.universe_size, 0))),
+        matchedCount: Math.max(
+          matches.length,
+          Math.round(toFiniteNumber(json.matched_count, matches.length))
+        ),
+        partial: Boolean(json.partial),
+        elapsedMs: toFiniteNumberOrNull(json.elapsed_ms) ?? undefined,
+        matches,
+      };
+    }
+
+    let detail = '';
+    try {
+      const errJson = (await res.json()) as Record<string, unknown>;
+      detail = String(errJson.detail || errJson.error || errJson.message || '').trim();
+    } catch {
+      detail = (await res.text().catch(() => '')).trim();
+    }
+    return {
+      ok: false,
+      backendReachable: true,
+      source: 'BACKEND',
+      status: 'ERROR',
+      indexSymbol,
+      indexTrend: 'SIDEWAYS',
+      direction,
+      effectiveSide: 'NONE',
+      timeframe,
+      indexClose: null,
+      indexEma20: null,
+      indexVwap: null,
+      totalScanned: 0,
+      universeSize: 0,
+      matchedCount: 0,
+      partial: false,
+      matches: [],
+      errorNote: `Backend /api/scanner/index-aligned returned HTTP ${res.status}${
+        detail ? `: ${detail.slice(0, 160)}` : ''
+      }.`,
+    };
+  } catch (err) {
+    const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+    const isReachable = await probeBackendReachable(cleanBase, headers);
+    return {
+      ok: false,
+      backendReachable: isReachable,
+      source: isReachable ? 'BACKEND' : 'OFFLINE',
+      status: 'ERROR',
+      indexSymbol,
+      indexTrend: 'SIDEWAYS',
+      direction,
+      effectiveSide: 'NONE',
+      timeframe,
+      indexClose: null,
+      indexEma20: null,
+      indexVwap: null,
+      totalScanned: 0,
+      universeSize: 0,
+      matchedCount: 0,
+      partial: false,
+      matches: [],
+      errorNote: isReachable
+        ? isTimeout
+          ? 'Index-Aligned scanner timed out after 50s while fetching Upstox data — click Run Readymade Scan to retry.'
+          : 'Index-Aligned scanner request was interrupted — click Run Readymade Scan to retry.'
+        : `FastAPI backend (${cleanBase}) is unreachable. Ensure the backend server is running and try again.`,
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+

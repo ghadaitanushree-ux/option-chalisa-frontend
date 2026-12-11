@@ -3280,6 +3280,7 @@ export default function App() {
                 instruments={fnoInstruments}
                 feedMode={feedMode}
                 feedConfig={feedConfig}
+                isMarketOpen={nseMarketStatus.isMarketOpen}
                 onOpenSymbolChart={(sym, scannerCtx) => {
                   if (sym !== symbol) {
                     handleChangeSymbol(sym);
@@ -3293,6 +3294,10 @@ export default function App() {
                   setIsFloatingChartOpen(true);
                   setIsFloatingChartMinimized(false);
                   if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
+                }}
+                onOpenSymbolOptionChain={(sym) => {
+                  handleChangeSymbol(sym);
+                  setActiveTab('OPTION_CHAIN');
                 }}
               />
             )}

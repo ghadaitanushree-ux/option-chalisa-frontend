@@ -46,15 +46,18 @@ import {
   persistSavedScanners,
   runLiveScanner,
 } from '../utils/scannerEngine';
+import { IndexAlignedScannerPanel } from './IndexAlignedScannerPanel';
 
 interface CustomScannerViewProps {
   instruments: FnoInstrument[];
   feedMode: FeedMode;
   feedConfig: FeedConfig;
+  isMarketOpen?: boolean;
   onOpenSymbolChart: (
     symbol: string,
     scannerContext?: ScannerChartOpenContext
   ) => void;
+  onOpenSymbolOptionChain?: (symbol: string) => void;
 }
 
 const CHARTINK_TIMEFRAMES: Array<{ value: ScannerTimeframe; label: string }> = [
@@ -410,8 +413,13 @@ export const CustomScannerView: React.FC<CustomScannerViewProps> = ({
   instruments,
   feedMode,
   feedConfig,
+  isMarketOpen,
   onOpenSymbolChart,
+  onOpenSymbolOptionChain,
 }) => {
+  const [scannerTab, setScannerTab] = useState<'INDEX_ALIGNED' | 'CUSTOM_RULES'>(
+    'INDEX_ALIGNED'
+  );
   const [presets, setPresets] = useState<BackendScannerPreset[]>(
     BUILTIN_SCANNER_PRESETS
   );
@@ -631,8 +639,21 @@ export const CustomScannerView: React.FC<CustomScannerViewProps> = ({
   useEffect(() => {
     if (didInitRef.current) return;
     didInitRef.current = true;
-    void loadPresetsFromBackend(true);
+    void loadPresetsFromBackend(false);
   }, [loadPresetsFromBackend]);
+
+  const didAutoRunCustomRef = useRef(false);
+  useEffect(() => {
+    if (scannerTab !== 'CUSTOM_RULES') return;
+    if (didAutoRunCustomRef.current || hasRunScan || isScanning) return;
+    didAutoRunCustomRef.current = true;
+    void executeScan({
+      seg: segment,
+      mode: matchMode,
+      lim: limit,
+      conds: conditions,
+    });
+  }, [scannerTab, hasRunScan, isScanning, executeScan, segment, matchMode, limit, conditions]);
 
   const handleApplyPreset = (preset: BackendScannerPreset) => {
     const cloned = preset.conditions.map((c, idx) =>
@@ -977,9 +998,60 @@ export const CustomScannerView: React.FC<CustomScannerViewProps> = ({
 
   return (
     <section
-      aria-label="Chartink-Style Screener"
+      aria-label="F&O Market Scanner"
       className="space-y-3 rounded-lg border border-slate-200 bg-white p-3.5 shadow-xs"
     >
+      {/* Top Scanner Mode Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+        <div
+          role="tablist"
+          aria-label="Scanner modes"
+          className="inline-flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-100/80 p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scannerTab === 'INDEX_ALIGNED'}
+            onClick={() => setScannerTab('INDEX_ALIGNED')}
+            className={`whitespace-nowrap rounded px-3 py-1.5 text-xs font-semibold transition-colors ${
+              scannerTab === 'INDEX_ALIGNED'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Index-Aligned Volume Scanner (15m / 1H)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scannerTab === 'CUSTOM_RULES'}
+            onClick={() => setScannerTab('CUSTOM_RULES')}
+            className={`whitespace-nowrap rounded px-3 py-1.5 text-xs font-semibold transition-colors ${
+              scannerTab === 'CUSTOM_RULES'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Custom Rule Screener
+          </button>
+        </div>
+
+        <span className="text-[11px] text-slate-500">
+          {scannerTab === 'INDEX_ALIGNED'
+            ? 'Readymade index trend & F&O volume breakout momentum'
+            : 'Chartink-style multi-timeframe F&O rule builder'}
+        </span>
+      </div>
+
+      {scannerTab === 'INDEX_ALIGNED' ? (
+        <IndexAlignedScannerPanel
+          feedConfig={feedConfig}
+          isMarketOpen={isMarketOpen}
+          onOpenSymbolChart={onOpenSymbolChart}
+          onOpenSymbolOptionChain={onOpenSymbolOptionChain}
+        />
+      ) : (
+        <>
       {/* 1. Chartink-Style Single Sentence Header Line */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
         <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-700 sm:text-sm">
@@ -1890,6 +1962,8 @@ export const CustomScannerView: React.FC<CustomScannerViewProps> = ({
           </tbody>
         </table>
       </div>
+        </>
+      )}
     </section>
   );
 };
