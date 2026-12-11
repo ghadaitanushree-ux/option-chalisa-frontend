@@ -324,7 +324,7 @@ export default function App() {
               : DEFAULT_OI_ALERT_CONFIG.minDrop,
           maxDrop:
             parsed.maxDrop === null ||
-            (typeof parsed.maxDrop === 'number' && parsed.maxDrop > 0)
+              (typeof parsed.maxDrop === 'number' && parsed.maxDrop > 0)
               ? parsed.maxDrop
               : null,
           soundEnabled:
@@ -404,9 +404,9 @@ export default function App() {
 
   const upstoxConnected = Boolean(
     upstoxToken.trim() ||
-      upstoxSessionId.trim() ||
-      feedConfig.apiToken.trim() ||
-      backendSessionActive
+    upstoxSessionId.trim() ||
+    feedConfig.apiToken.trim() ||
+    backendSessionActive
   );
 
   const isLiveFeedActive =
@@ -453,7 +453,7 @@ export default function App() {
           if (!exchanged.ok) {
             setUpstoxAuthError(
               exchanged.error ||
-                'Failed to exchange Upstox authorization code for a session.'
+              'Failed to exchange Upstox authorization code for a session.'
             );
             return;
           }
@@ -483,7 +483,7 @@ export default function App() {
 
     const activeAuthToken = (upstoxToken || feedConfig.apiToken).trim();
     const activeSessionId = resolveActiveUpstoxSessionId(upstoxSessionId);
-    if (getStoredUpstoxLoggedOut() && !activeAuthToken && !activeSessionId) {
+    if (!activeAuthToken && !activeSessionId) {
       setBackendSessionActive(false);
       setUserProfile(null);
       clearStoredUserProfile();
@@ -499,7 +499,12 @@ export default function App() {
         feedConfig.clientId,
         activeSessionId
       ).then((loaded) => {
-        if (cancelled || !loaded) return;
+        if (cancelled) return;
+        if (!loaded) {
+          setUserProfile(null);
+          clearStoredUserProfile();
+          return;
+        }
         setUserProfile((prev) => {
           const prevIsRich =
             Boolean(prev?.source && prev.source !== 'CLIENT_ID');
@@ -517,10 +522,12 @@ export default function App() {
     }
 
     const cleanBase = normalizeRestBaseUrl(feedConfig.restUrl);
-    if (!cleanBase) {
-      setBackendSessionActive(false);
-      setUserProfile(null);
-      clearStoredUserProfile();
+    if (!cleanBase || !activeSessionId) {
+      if (!activeSessionId) {
+        setBackendSessionActive(false);
+        setUserProfile(null);
+        clearStoredUserProfile();
+      }
       return;
     }
 
@@ -545,6 +552,9 @@ export default function App() {
           setUserProfile(session.profile);
           setStoredUserProfile(session.profile);
         }
+      } else if (session.authenticated) {
+        setUserProfile(null);
+        clearStoredUserProfile();
       } else if (session.reachable) {
         upstoxSessionIdRef.current = '';
         clearStoredUpstoxSessionId();
@@ -711,8 +721,8 @@ export default function App() {
         params.maxPain !== undefined
           ? params.maxPain
           : params.chain.length > 0
-          ? calculateMaxPain(params.chain)
-          : liveQuotesRef.current[symUpper]?.maxPain;
+            ? calculateMaxPain(params.chain)
+            : liveQuotesRef.current[symUpper]?.maxPain;
 
       const chg = params.spot - params.prevClose;
       let totalCallChg = 0;
@@ -727,8 +737,8 @@ export default function App() {
             ? 'Long Buildup'
             : 'Short Covering'
           : totalCallChg >= totalPutChg
-          ? 'Short Buildup'
-          : 'Long Unwinding';
+            ? 'Short Buildup'
+            : 'Long Unwinding';
 
       setLiveQuotesBySymbol((prev) => ({
         ...prev,
@@ -881,8 +891,8 @@ export default function App() {
 
       const rawSource =
         rawJson &&
-        typeof rawJson === 'object' &&
-        typeof (rawJson as Record<string, unknown>).source === 'string'
+          typeof rawJson === 'object' &&
+          typeof (rawJson as Record<string, unknown>).source === 'string'
           ? String((rawJson as Record<string, unknown>).source)
           : undefined;
 
@@ -1309,8 +1319,8 @@ export default function App() {
       const normalizedExpiry = expiryInput ? normalizeExpiryToIso(expiryInput) : '';
       const query = normalizedExpiry
         ? `symbol=${encodeURIComponent(sym)}&expiry=${encodeURIComponent(
-            normalizedExpiry
-          )}`
+          normalizedExpiry
+        )}`
         : `symbol=${encodeURIComponent(sym)}`;
       const endpoints = [
         `${cleanBase}/api/option-chain?${query}`,
@@ -1365,9 +1375,8 @@ export default function App() {
             return {
               ok: false,
               url,
-              error: `REST ${res.status} ${res.statusText}${
-                errDetail ? `: ${errDetail}` : ''
-              } (${url})`,
+              error: `REST ${res.status} ${res.statusText}${errDetail ? `: ${errDetail}` : ''
+                } (${url})`,
             };
           }
         } catch (err) {
@@ -1376,8 +1385,8 @@ export default function App() {
             err instanceof DOMException && err.name === 'AbortError'
               ? `REST request timed out at ${url}`
               : err instanceof Error
-              ? `REST ${err.name}: ${err.message} at ${url}`
-              : `REST connection failed at ${url}`;
+                ? `REST ${err.name}: ${err.message} at ${url}`
+                : `REST connection failed at ${url}`;
           return { ok: false, url, error: msg };
         }
       }
@@ -1428,8 +1437,8 @@ export default function App() {
 
         const rawSource =
           json &&
-          typeof json === 'object' &&
-          typeof (json as Record<string, unknown>).source === 'string'
+            typeof json === 'object' &&
+            typeof (json as Record<string, unknown>).source === 'string'
             ? String((json as Record<string, unknown>).source)
             : undefined;
         const resolvedSpot = parsed.spot ?? inst?.spot ?? 1500;
@@ -1496,7 +1505,7 @@ export default function App() {
           symUpper === 'INDIAVIX'
             ? undefined
             : fnoInstrumentsRef.current.find((i) => i.symbol === symUpper) ||
-              getBuiltinInstrument(symUpper);
+            getBuiltinInstrument(symUpper);
 
         const prevCloseVal =
           prevBar?.close ??
@@ -2239,16 +2248,16 @@ export default function App() {
 
     const remainingAfterToggleOff = hasSameSide
       ? legs.filter(
-          (l) =>
-            !(
-              l.symbol === symbol &&
-              l.expiry === targetExpiry &&
-              l.strike === strike &&
-              l.type === type &&
-              l.side === side &&
-              l.enabled
-            )
-        ).length
+        (l) =>
+          !(
+            l.symbol === symbol &&
+            l.expiry === targetExpiry &&
+            l.strike === strike &&
+            l.type === type &&
+            l.side === side &&
+            l.enabled
+          )
+      ).length
       : legs.length;
 
     setLegs((prev) => {
@@ -2866,7 +2875,7 @@ export default function App() {
         onOpenFeedSettings={() => setIsFeedModalOpen(true)}
         activeChartMode={
           isFloatingChartOpen ||
-          (activeTab === 'ANALYSE' && analyseSubTool === 'LIVE_OPTIONS_CHARTS')
+            (activeTab === 'ANALYSE' && analyseSubTool === 'LIVE_OPTIONS_CHARTS')
             ? candleChartTarget?.mode ?? 'SPOT'
             : null
         }
@@ -2879,547 +2888,544 @@ export default function App() {
           title="OPTION CHALISA View Error"
           onReset={() => setActiveTab('OPTION_CHAIN')}
         >
-        {upstoxAuthError && (
-          <div
-            role="alert"
-            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-900"
-          >
-            <span>{upstoxAuthError}</span>
-            <button
-              type="button"
-              onClick={() => setUpstoxAuthError(null)}
-              className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+          {upstoxAuthError && (
+            <div
+              role="alert"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-900"
             >
-              Dismiss
-            </button>
-          </div>
-        )}
-        {feedMode === 'LIVE' && liveError && (
-          <div
-            role="status"
-            className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs ${
-              liveStatus === 'REST_POLLING'
+              <span>{upstoxAuthError}</span>
+              <button
+                type="button"
+                onClick={() => setUpstoxAuthError(null)}
+                className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+          {feedMode === 'LIVE' && liveError && (
+            <div
+              role="status"
+              className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs ${liveStatus === 'REST_POLLING'
                 ? 'border-blue-200 bg-blue-50 text-blue-900'
                 : 'border-amber-200 bg-amber-50 text-amber-900'
-            }`}
-          >
-            <span className="font-mono text-[11px]">{liveError}</span>
-            <div className="flex items-center gap-2 shrink-0">
-              {!upstoxConnected && (
+                }`}
+            >
+              <span className="font-mono text-[11px]">{liveError}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {!upstoxConnected && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectUpstox()}
+                    className="rounded border border-blue-300 bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                  >
+                    Connect Upstox
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => void handleConnectUpstox()}
-                  className="rounded border border-blue-300 bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                  onClick={() => setIsFeedModalOpen(true)}
+                  className="rounded border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-50"
                 >
-                  Connect Upstox
+                  Feed Settings
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => handleChangeFeedMode('MOCK')}
+                  className="rounded border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-50"
+                >
+                  Switch to Mock
+                </button>
+              </div>
+            </div>
+          )}
+          {manualSnapshotBanner && (
+            <div
+              role="status"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900"
+            >
+              <span className="font-mono text-[11px]">{manualSnapshotBanner}</span>
               <button
                 type="button"
-                onClick={() => setIsFeedModalOpen(true)}
-                className="rounded border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-50"
+                onClick={() => setManualSnapshotBanner(null)}
+                className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
               >
-                Feed Settings
-              </button>
-              <button
-                type="button"
-                onClick={() => handleChangeFeedMode('MOCK')}
-                className="rounded border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-50"
-              >
-                Switch to Mock
+                Dismiss
               </button>
             </div>
-          </div>
-        )}
-        {manualSnapshotBanner && (
-          <div
-            role="status"
-            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900"
-          >
-            <span className="font-mono text-[11px]">{manualSnapshotBanner}</span>
-            <button
-              type="button"
-              onClick={() => setManualSnapshotBanner(null)}
-              className="rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-        {activeTab === 'OPTION_CHAIN' && (
-          <OptionChainTable
-            symbol={symbol}
-            selectedExpiryId={selectedExpiryId}
-            chain={chain}
-            atmStrike={atmStrike}
-            spot={spot}
-            legs={legs}
-            chainViewMode={chainViewMode}
-            showOIBars={showOIBars}
-            showIVColumn={showIVColumn}
-            perLot={perLot}
-            strikeSearch={strikeSearch}
-            highlightedStrike={highlightedStrike}
-            onAddLeg={handleAddLeg}
-            onInspectStrikeChart={handleInspectStrikeChart}
-            upstoxConnected={upstoxConnected}
-            isConnectingUpstox={isConnectingUpstox}
-            onConnectUpstox={() => void handleConnectUpstox()}
-          />
-        )}
+          )}
+          {activeTab === 'OPTION_CHAIN' && (
+            <OptionChainTable
+              symbol={symbol}
+              selectedExpiryId={selectedExpiryId}
+              chain={chain}
+              atmStrike={atmStrike}
+              spot={spot}
+              legs={legs}
+              chainViewMode={chainViewMode}
+              showOIBars={showOIBars}
+              showIVColumn={showIVColumn}
+              perLot={perLot}
+              strikeSearch={strikeSearch}
+              highlightedStrike={highlightedStrike}
+              onAddLeg={handleAddLeg}
+              onInspectStrikeChart={handleInspectStrikeChart}
+              upstoxConnected={upstoxConnected}
+              isConnectingUpstox={isConnectingUpstox}
+              onConnectUpstox={() => void handleConnectUpstox()}
+            />
+          )}
 
-        {activeTab === 'TRADE' && (
-          <div className="space-y-4">
-            {/* Compact Sub-Tool Strip inside Trade Tab */}
-            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-xs">
-              {(
-                [
-                  ['STRATEGY_BUILDER', 'Strategy Builder'],
-                  ['STRATEGY_WIZARD', 'Strategy Wizard'],
-                  ['EXPIRY_TRADES', 'Expiry Trades'],
-                  ['EASY_OPTIONS', 'Easy Options'],
-                  ['DRAFT_PORTFOLIOS', 'Draft Portfolios'],
-                  ['MINDFUL_TRADING', 'Mindful Trading'],
-                  ['LEARN_STRATEGIES', 'Learn Strategies'],
-                  ['LEARN_TRADING', 'Learn Trading'],
-                  ['VERIFIED_PNL', 'Verified P&L'],
-                ] as const
-              ).map(([toolKey, label]) => {
-                const active = tradeSubTool === toolKey;
-                return (
-                  <button
-                    key={toolKey}
-                    type="button"
-                    onClick={() => setTradeSubTool(toolKey)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      active
+          {activeTab === 'TRADE' && (
+            <div className="space-y-4">
+              {/* Compact Sub-Tool Strip inside Trade Tab */}
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-xs">
+                {(
+                  [
+                    ['STRATEGY_BUILDER', 'Strategy Builder'],
+                    ['STRATEGY_WIZARD', 'Strategy Wizard'],
+                    ['EXPIRY_TRADES', 'Expiry Trades'],
+                    ['EASY_OPTIONS', 'Easy Options'],
+                    ['DRAFT_PORTFOLIOS', 'Draft Portfolios'],
+                    ['MINDFUL_TRADING', 'Mindful Trading'],
+                    ['LEARN_STRATEGIES', 'Learn Strategies'],
+                    ['LEARN_TRADING', 'Learn Trading'],
+                    ['VERIFIED_PNL', 'Verified P&L'],
+                  ] as const
+                ).map(([toolKey, label]) => {
+                  const active = tradeSubTool === toolKey;
+                  return (
+                    <button
+                      key={toolKey}
+                      type="button"
+                      onClick={() => setTradeSubTool(toolKey)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${active
                         ? 'bg-blue-600 text-white'
                         : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {tradeSubTool === 'STRATEGY_BUILDER' && (
-              <>
-                <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
-                  <div className="xl:col-span-5">
-                    <StrategyBuilder
-                      symbol={symbol}
-                      legs={legs}
-                      chain={chain}
-                      expiries={expiries}
-                      metrics={strategyMetrics}
-                      spot={spot}
-                      selectedLegId={selectedLegId}
-                      onSelectLeg={setSelectedLegId}
-                      onEditInChain={(leg) => handleEditStrategyInOptionChain(leg)}
-                      onApplyPreset={handleApplyPreset}
-                      onAddCustomLeg={handleAddCustomLeg}
-                      onUpdateLeg={handleUpdateLeg}
-                      onRemoveLeg={handleRemoveLeg}
-                      onClearLegs={() => {
-                        setLegs([]);
-                        setSelectedLegId(null);
-                      }}
-                    />
-                  </div>
-                  <div className="xl:col-span-7">
-                    <PayoffChart
-                      symbol={symbol}
-                      legs={legs}
-                      chain={chain}
-                      expiries={expiries}
-                      spot={spot}
-                      expiry={selectedExpiry}
-                      metrics={strategyMetrics}
-                      onEditInChain={() => handleEditStrategyInOptionChain()}
-                    />
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-slate-200 bg-white shadow-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-                    <div className="text-xs">
-                      <span className="font-semibold text-slate-800">
-                        Option Chain Quick Picker
-                      </span>
-                      <span className="ml-2 text-slate-500">
-                        Click B or S on any strike to add, switch, or remove legs in your strategy
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowChainInTrade((prev) => !prev)}
-                      className="rounded-md border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        }`}
                     >
-                      {showChainInTrade ? 'Hide Option Chain' : 'Show Option Chain'}
+                      {label}
                     </button>
-                  </div>
-                  {showChainInTrade && (
-                    <div className="border-t border-slate-200">
-                      <OptionChainTable
+                  );
+                })}
+              </div>
+
+              {tradeSubTool === 'STRATEGY_BUILDER' && (
+                <>
+                  <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
+                    <div className="xl:col-span-5">
+                      <StrategyBuilder
                         symbol={symbol}
-                        selectedExpiryId={selectedExpiryId}
-                        chain={chain}
-                        atmStrike={atmStrike}
-                        spot={spot}
                         legs={legs}
-                        chainViewMode={chainViewMode}
-                        showOIBars={showOIBars}
-                        showIVColumn={showIVColumn}
-                        perLot={perLot}
-                        strikeSearch={strikeSearch}
-                        onAddLeg={handleAddLeg}
-                        onInspectStrikeChart={handleInspectStrikeChart}
-                        upstoxConnected={upstoxConnected}
-                        isConnectingUpstox={isConnectingUpstox}
-                        onConnectUpstox={() => void handleConnectUpstox()}
+                        chain={chain}
+                        expiries={expiries}
+                        metrics={strategyMetrics}
+                        spot={spot}
+                        selectedLegId={selectedLegId}
+                        onSelectLeg={setSelectedLegId}
+                        onEditInChain={(leg) => handleEditStrategyInOptionChain(leg)}
+                        onApplyPreset={handleApplyPreset}
+                        onAddCustomLeg={handleAddCustomLeg}
+                        onUpdateLeg={handleUpdateLeg}
+                        onRemoveLeg={handleRemoveLeg}
+                        onClearLegs={() => {
+                          setLegs([]);
+                          setSelectedLegId(null);
+                        }}
                       />
                     </div>
-                  )}
-                </div>
-              </>
-            )}
+                    <div className="xl:col-span-7">
+                      <PayoffChart
+                        symbol={symbol}
+                        legs={legs}
+                        chain={chain}
+                        expiries={expiries}
+                        spot={spot}
+                        expiry={selectedExpiry}
+                        metrics={strategyMetrics}
+                        onEditInChain={() => handleEditStrategyInOptionChain()}
+                      />
+                    </div>
+                  </div>
 
-            {tradeSubTool === 'STRATEGY_WIZARD' && (
-              <StrategyWizardView
-                symbol={symbol}
-                spot={spot}
-                chain={chain}
-                expiries={expiries}
-                selectedExpiryId={selectedExpiryId}
-                onLoadStrategy={handleLoadStrategyIntoBuilder}
-                onSaveDraft={handleSaveDraft}
-              />
-            )}
+                  <div className="rounded-lg border border-slate-200 bg-white shadow-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                      <div className="text-xs">
+                        <span className="font-semibold text-slate-800">
+                          Option Chain Quick Picker
+                        </span>
+                        <span className="ml-2 text-slate-500">
+                          Click B or S on any strike to add, switch, or remove legs in your strategy
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowChainInTrade((prev) => !prev)}
+                        className="rounded-md border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        {showChainInTrade ? 'Hide Option Chain' : 'Show Option Chain'}
+                      </button>
+                    </div>
+                    {showChainInTrade && (
+                      <div className="border-t border-slate-200">
+                        <OptionChainTable
+                          symbol={symbol}
+                          selectedExpiryId={selectedExpiryId}
+                          chain={chain}
+                          atmStrike={atmStrike}
+                          spot={spot}
+                          legs={legs}
+                          chainViewMode={chainViewMode}
+                          showOIBars={showOIBars}
+                          showIVColumn={showIVColumn}
+                          perLot={perLot}
+                          strikeSearch={strikeSearch}
+                          onAddLeg={handleAddLeg}
+                          onInspectStrikeChart={handleInspectStrikeChart}
+                          upstoxConnected={upstoxConnected}
+                          isConnectingUpstox={isConnectingUpstox}
+                          onConnectUpstox={() => void handleConnectUpstox()}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
 
-            {tradeSubTool === 'EXPIRY_TRADES' && (
-              <ExpiryTradesView
-                symbol={symbol}
-                spot={spot}
-                maxPain={maxPain}
-                chain={chain}
-                expiries={expiries}
-                selectedExpiryId={selectedExpiryId}
-                onLoadStrategy={handleLoadStrategyIntoBuilder}
-                onSaveDraft={handleSaveDraft}
-              />
-            )}
-
-            {tradeSubTool === 'EASY_OPTIONS' && (
-              <EasyOptionsView
-                symbol={symbol}
-                spot={spot}
-                chain={chain}
-                expiries={expiries}
-                selectedExpiryId={selectedExpiryId}
-                onLoadStrategy={handleLoadStrategyIntoBuilder}
-                onSaveDraft={handleSaveDraft}
-              />
-            )}
-
-            {tradeSubTool === 'DRAFT_PORTFOLIOS' && (
-              <DraftPortfoliosView
-                symbol={symbol}
-                spot={spot}
-                chain={chain}
-                liveChainsByKey={liveChainsByKey}
-                expiries={expiries}
-                selectedExpiry={selectedExpiry}
-                currentLegs={legs}
-                drafts={draftPortfolios}
-                onSaveCurrentAsDraft={(name) => handleSaveDraft(name, legs)}
-                onCreateSampleDraft={handleCreateSampleDraft}
-                onLoadDraft={handleLoadStrategyIntoBuilder}
-                onDeleteDraft={(id) =>
-                  setDraftPortfolios((prev) => prev.filter((d) => d.id !== id))
-                }
-              />
-            )}
-
-            {tradeSubTool === 'MINDFUL_TRADING' && (
-              <MindfulTradingView
-                ordersCount={orders.length}
-                metrics={strategyMetrics}
-                hasActiveLegs={activeLegsCount > 0}
-              />
-            )}
-
-            {(tradeSubTool === 'LEARN_STRATEGIES' ||
-              tradeSubTool === 'LEARN_TRADING') && (
-              <LearnOptionsView
-                mode={tradeSubTool === 'LEARN_STRATEGIES' ? 'STRATEGIES' : 'TRADING'}
-                onTryPreset={(preset) => {
-                  handleApplyPreset(preset);
-                  setTradeSubTool('STRATEGY_BUILDER');
-                }}
-              />
-            )}
-
-            {tradeSubTool === 'VERIFIED_PNL' && (
-              <VerifiedPnlView
-                symbol={symbol}
-                activeExpiryId={selectedExpiryId}
-                chain={chain}
-                liveChainsByKey={liveChainsByKey}
-                legs={legs}
-                orders={orders}
-              />
-            )}
-          </div>
-        )}
-
-        {activeTab === 'ANALYSE' && (
-          <div className="space-y-4">
-            {/* Compact Sub-Tool Strip inside Analyse Tab */}
-            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-xs">
-              {(
-                [
-                  ['OPEN_INTEREST', 'Open Interest'],
-                  ['MULTI_STRIKE_OI', 'Multi Strike OI'],
-                  ['FII_DII_DATA', 'FII DII Data'],
-                  ['LIVE_OPTIONS_CHARTS', 'Live Options Charts'],
-                  ['MULTI_STRADDLE_STRANGLE', 'Straddle–Strangle'],
-                  ['STOCK_DATA', 'Stock Data'],
-                  ['SCREENER', 'Scanner'],
-                  ['TECHNICAL_SIGNALS', 'Technical Signals'],
-                  ['MARKET_ANALYSIS', 'Market Analysis'],
-                  ['IV_CHART', 'IV Chart'],
-                  ['STOCK_MARKET_CALENDAR', 'Calendar'],
-                  ['HEATMAP', 'Heatmap'],
-                ] as const
-              ).map(([toolKey, label]) => {
-                const active = analyseSubTool === toolKey;
-                return (
-                  <button
-                    key={toolKey}
-                    type="button"
-                    onClick={() => setAnalyseSubTool(toolKey)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {analyseSubTool === 'OPEN_INTEREST' && (
-              <OpenInterestView
-                symbol={symbol}
-                spot={spot}
-                pcr={pcr}
-                maxPain={maxPain}
-                chain={chain}
-              />
-            )}
-
-            {analyseSubTool === 'MULTI_STRIKE_OI' && (
-              <MultiStrikeOIView symbol={symbol} spot={spot} chain={chain} />
-            )}
-
-            {analyseSubTool === 'FII_DII_DATA' && <FiiDiiDataView />}
-
-            {analyseSubTool === 'LIVE_OPTIONS_CHARTS' && (
-              <ErrorBoundary title="Candlestick Chart Error">
-                <LiveCandlestickChart
+              {tradeSubTool === 'STRATEGY_WIZARD' && (
+                <StrategyWizardView
                   symbol={symbol}
-                  instruments={fnoInstruments}
-                  onChangeSymbol={handleChangeSymbol}
                   spot={spot}
-                  prevClose={prevClose}
-                  futPrice={futPrice}
                   chain={chain}
                   expiries={expiries}
                   selectedExpiryId={selectedExpiryId}
-                  onSelectExpiry={handleSelectExpiry}
+                  onLoadStrategy={handleLoadStrategyIntoBuilder}
+                  onSaveDraft={handleSaveDraft}
+                />
+              )}
+
+              {tradeSubTool === 'EXPIRY_TRADES' && (
+                <ExpiryTradesView
+                  symbol={symbol}
+                  spot={spot}
+                  maxPain={maxPain}
+                  chain={chain}
+                  expiries={expiries}
+                  selectedExpiryId={selectedExpiryId}
+                  onLoadStrategy={handleLoadStrategyIntoBuilder}
+                  onSaveDraft={handleSaveDraft}
+                />
+              )}
+
+              {tradeSubTool === 'EASY_OPTIONS' && (
+                <EasyOptionsView
+                  symbol={symbol}
+                  spot={spot}
+                  chain={chain}
+                  expiries={expiries}
+                  selectedExpiryId={selectedExpiryId}
+                  onLoadStrategy={handleLoadStrategyIntoBuilder}
+                  onSaveDraft={handleSaveDraft}
+                />
+              )}
+
+              {tradeSubTool === 'DRAFT_PORTFOLIOS' && (
+                <DraftPortfoliosView
+                  symbol={symbol}
+                  spot={spot}
+                  chain={chain}
+                  liveChainsByKey={liveChainsByKey}
+                  expiries={expiries}
+                  selectedExpiry={selectedExpiry}
+                  currentLegs={legs}
+                  drafts={draftPortfolios}
+                  onSaveCurrentAsDraft={(name) => handleSaveDraft(name, legs)}
+                  onCreateSampleDraft={handleCreateSampleDraft}
+                  onLoadDraft={handleLoadStrategyIntoBuilder}
+                  onDeleteDraft={(id) =>
+                    setDraftPortfolios((prev) => prev.filter((d) => d.id !== id))
+                  }
+                />
+              )}
+
+              {tradeSubTool === 'MINDFUL_TRADING' && (
+                <MindfulTradingView
+                  ordersCount={orders.length}
+                  metrics={strategyMetrics}
+                  hasActiveLegs={activeLegsCount > 0}
+                />
+              )}
+
+              {(tradeSubTool === 'LEARN_STRATEGIES' ||
+                tradeSubTool === 'LEARN_TRADING') && (
+                  <LearnOptionsView
+                    mode={tradeSubTool === 'LEARN_STRATEGIES' ? 'STRATEGIES' : 'TRADING'}
+                    onTryPreset={(preset) => {
+                      handleApplyPreset(preset);
+                      setTradeSubTool('STRATEGY_BUILDER');
+                    }}
+                  />
+                )}
+
+              {tradeSubTool === 'VERIFIED_PNL' && (
+                <VerifiedPnlView
+                  symbol={symbol}
+                  activeExpiryId={selectedExpiryId}
+                  chain={chain}
+                  liveChainsByKey={liveChainsByKey}
+                  legs={legs}
+                  orders={orders}
+                />
+              )}
+            </div>
+          )}
+
+          {activeTab === 'ANALYSE' && (
+            <div className="space-y-4">
+              {/* Compact Sub-Tool Strip inside Analyse Tab */}
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-xs">
+                {(
+                  [
+                    ['OPEN_INTEREST', 'Open Interest'],
+                    ['MULTI_STRIKE_OI', 'Multi Strike OI'],
+                    ['FII_DII_DATA', 'FII DII Data'],
+                    ['LIVE_OPTIONS_CHARTS', 'Live Options Charts'],
+                    ['MULTI_STRADDLE_STRANGLE', 'Straddle–Strangle'],
+                    ['STOCK_DATA', 'Stock Data'],
+                    ['SCREENER', 'Scanner'],
+                    ['TECHNICAL_SIGNALS', 'Technical Signals'],
+                    ['MARKET_ANALYSIS', 'Market Analysis'],
+                    ['IV_CHART', 'IV Chart'],
+                    ['STOCK_MARKET_CALENDAR', 'Calendar'],
+                    ['HEATMAP', 'Heatmap'],
+                  ] as const
+                ).map(([toolKey, label]) => {
+                  const active = analyseSubTool === toolKey;
+                  return (
+                    <button
+                      key={toolKey}
+                      type="button"
+                      onClick={() => setAnalyseSubTool(toolKey)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${active
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {analyseSubTool === 'OPEN_INTEREST' && (
+                <OpenInterestView
+                  symbol={symbol}
+                  spot={spot}
+                  pcr={pcr}
+                  maxPain={maxPain}
+                  chain={chain}
+                />
+              )}
+
+              {analyseSubTool === 'MULTI_STRIKE_OI' && (
+                <MultiStrikeOIView symbol={symbol} spot={spot} chain={chain} />
+              )}
+
+              {analyseSubTool === 'FII_DII_DATA' && <FiiDiiDataView />}
+
+              {analyseSubTool === 'LIVE_OPTIONS_CHARTS' && (
+                <ErrorBoundary title="Candlestick Chart Error">
+                  <LiveCandlestickChart
+                    symbol={symbol}
+                    instruments={fnoInstruments}
+                    onChangeSymbol={handleChangeSymbol}
+                    spot={spot}
+                    prevClose={prevClose}
+                    futPrice={futPrice}
+                    chain={chain}
+                    expiries={expiries}
+                    selectedExpiryId={selectedExpiryId}
+                    onSelectExpiry={handleSelectExpiry}
+                    feedMode={feedMode}
+                    feedConfig={feedConfig}
+                    liveStatus={liveStatus}
+                    chartTarget={candleChartTarget}
+                    onAddLeg={(side, type, strike, ltp) => {
+                      handleAddLeg(side, type, strike, ltp);
+                      setIsBasketOpen(true);
+                    }}
+                  />
+                </ErrorBoundary>
+              )}
+
+              {analyseSubTool === 'MULTI_STRADDLE_STRANGLE' && (
+                <MultiStraddleStrangleView symbol={symbol} spot={spot} chain={chain} />
+              )}
+
+              {analyseSubTool === 'STOCK_DATA' && (
+                <StockDataView
+                  activeSymbol={symbol}
+                  spot={spot}
+                  prevClose={prevClose}
+                  pcr={pcr}
+                  chain={chain}
+                  instruments={fnoInstruments}
+                  liveQuotesBySymbol={liveQuotesBySymbol}
                   feedMode={feedMode}
-                  feedConfig={feedConfig}
                   liveStatus={liveStatus}
-                  chartTarget={candleChartTarget}
-                  onAddLeg={(side, type, strike, ltp) => {
-                    handleAddLeg(side, type, strike, ltp);
-                    setIsBasketOpen(true);
+                  onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
+                  onOpenIndexChain={(sym) => {
+                    handleChangeSymbol(sym);
+                    setActiveTab('OPTION_CHAIN');
                   }}
                 />
-              </ErrorBoundary>
-            )}
+              )}
 
-            {analyseSubTool === 'MULTI_STRADDLE_STRANGLE' && (
-              <MultiStraddleStrangleView symbol={symbol} spot={spot} chain={chain} />
-            )}
+              {analyseSubTool === 'SCREENER' && (
+                <CustomScannerView
+                  instruments={fnoInstruments}
+                  feedMode={feedMode}
+                  feedConfig={feedConfig}
+                  isMarketOpen={nseMarketStatus.isMarketOpen}
+                  onOpenSymbolChart={(sym, scannerCtx) => {
+                    const cleanSym = sym.trim().toUpperCase();
+                    if (!cleanSym) return;
+                    if (cleanSym !== symbol) {
+                      handleChangeSymbol(cleanSym);
+                    }
+                    setCandleChartTarget({
+                      mode: 'SPOT',
+                      timeframe: scannerCtx?.timeframe,
+                      scannerIndicators: scannerCtx?.indicators,
+                      nonce: Date.now(),
+                    });
+                    setIsFloatingChartOpen(true);
+                    setIsFloatingChartMinimized(false);
+                    if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
+                  }}
+                  onOpenSymbolOptionChain={(sym) => {
+                    const cleanSym = sym.trim().toUpperCase();
+                    if (!cleanSym) return;
+                    if (cleanSym !== symbol) {
+                      handleChangeSymbol(cleanSym);
+                    }
+                    setIsFloatingChartOpen(false);
+                    setIsFloatingChartMinimized(false);
+                    setActiveTab('OPTION_CHAIN');
+                  }}
+                />
+              )}
 
-            {analyseSubTool === 'STOCK_DATA' && (
-              <StockDataView
-                activeSymbol={symbol}
-                spot={spot}
-                prevClose={prevClose}
-                pcr={pcr}
-                chain={chain}
-                instruments={fnoInstruments}
-                liveQuotesBySymbol={liveQuotesBySymbol}
-                feedMode={feedMode}
-                liveStatus={liveStatus}
-                onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
-                onOpenIndexChain={(sym) => {
-                  handleChangeSymbol(sym);
-                  setActiveTab('OPTION_CHAIN');
-                }}
-              />
-            )}
+              {analyseSubTool === 'TECHNICAL_SIGNALS' && (
+                <TechnicalSignalsView
+                  symbol={symbol}
+                  spot={spot}
+                  prevClose={prevClose}
+                  pcr={pcr}
+                  feedMode={feedMode}
+                  feedConfig={feedConfig}
+                />
+              )}
 
-            {analyseSubTool === 'SCREENER' && (
-              <CustomScannerView
-                instruments={fnoInstruments}
-                feedMode={feedMode}
-                feedConfig={feedConfig}
-                isMarketOpen={nseMarketStatus.isMarketOpen}
-                onOpenSymbolChart={(sym, scannerCtx) => {
-                  const cleanSym = sym.trim().toUpperCase();
-                  if (!cleanSym) return;
-                  if (cleanSym !== symbol) {
-                    handleChangeSymbol(cleanSym);
-                  }
-                  setCandleChartTarget({
-                    mode: 'SPOT',
-                    timeframe: scannerCtx?.timeframe,
-                    scannerIndicators: scannerCtx?.indicators,
-                    nonce: Date.now(),
-                  });
-                  setIsFloatingChartOpen(true);
-                  setIsFloatingChartMinimized(false);
-                  if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
-                }}
-                onOpenSymbolOptionChain={(sym) => {
-                  const cleanSym = sym.trim().toUpperCase();
-                  if (!cleanSym) return;
-                  if (cleanSym !== symbol) {
-                    handleChangeSymbol(cleanSym);
-                  }
-                  setIsFloatingChartOpen(false);
-                  setIsFloatingChartMinimized(false);
-                  setActiveTab('OPTION_CHAIN');
-                }}
-              />
-            )}
+              {analyseSubTool === 'MARKET_ANALYSIS' && (
+                <MarketAnalysisView
+                  symbol={symbol}
+                  spot={spot}
+                  prevClose={prevClose}
+                  indiaVix={indiaVix}
+                  pcr={pcr}
+                  maxPain={maxPain}
+                  instruments={fnoInstruments}
+                  liveQuotesBySymbol={liveQuotesBySymbol}
+                  feedMode={feedMode}
+                />
+              )}
 
-            {analyseSubTool === 'TECHNICAL_SIGNALS' && (
-              <TechnicalSignalsView
-                symbol={symbol}
-                spot={spot}
-                prevClose={prevClose}
-                pcr={pcr}
-                feedMode={feedMode}
-                feedConfig={feedConfig}
-              />
-            )}
+              {analyseSubTool === 'IV_CHART' && (
+                <IVChartView
+                  symbol={symbol}
+                  spot={spot}
+                  indiaVix={indiaVix}
+                  ivp={ivp}
+                  chain={chain}
+                />
+              )}
 
-            {analyseSubTool === 'MARKET_ANALYSIS' && (
-              <MarketAnalysisView
-                symbol={symbol}
-                spot={spot}
-                prevClose={prevClose}
-                indiaVix={indiaVix}
-                pcr={pcr}
-                maxPain={maxPain}
-                instruments={fnoInstruments}
-                liveQuotesBySymbol={liveQuotesBySymbol}
-                feedMode={feedMode}
-              />
-            )}
+              {analyseSubTool === 'STOCK_MARKET_CALENDAR' && (
+                <StockMarketCalendarView symbol={symbol} expiries={expiries} />
+              )}
 
-            {analyseSubTool === 'IV_CHART' && (
-              <IVChartView
-                symbol={symbol}
-                spot={spot}
-                indiaVix={indiaVix}
-                ivp={ivp}
-                chain={chain}
-              />
-            )}
+              {analyseSubTool === 'HEATMAP' && (
+                <HeatmapView
+                  activeSymbol={symbol}
+                  spot={spot}
+                  prevClose={prevClose}
+                  pcr={pcr}
+                  chain={chain}
+                  instruments={fnoInstruments}
+                  liveQuotesBySymbol={liveQuotesBySymbol}
+                  feedMode={feedMode}
+                  onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
+                  onOpenIndexChain={(sym) => {
+                    handleChangeSymbol(sym);
+                    setActiveTab('OPTION_CHAIN');
+                  }}
+                />
+              )}
+            </div>
+          )}
 
-            {analyseSubTool === 'STOCK_MARKET_CALENDAR' && (
-              <StockMarketCalendarView symbol={symbol} expiries={expiries} />
-            )}
+          {activeTab === 'WATCHLIST' && (
+            <WatchlistView
+              activeSymbol={symbol}
+              spot={spot}
+              prevClose={prevClose}
+              indiaVix={indiaVix}
+              pcr={pcr}
+              chain={chain}
+              instruments={fnoInstruments}
+              liveQuotesBySymbol={liveQuotesBySymbol}
+              feedMode={feedMode}
+              liveStatus={liveStatus}
+              onRefresh={() => refreshWatchlistLive(true)}
+              onSelectSymbol={(sym) => {
+                handleChangeSymbol(sym);
+                setActiveTab('OPTION_CHAIN');
+              }}
+            />
+          )}
 
-            {analyseSubTool === 'HEATMAP' && (
-              <HeatmapView
-                activeSymbol={symbol}
-                spot={spot}
-                prevClose={prevClose}
-                pcr={pcr}
-                chain={chain}
-                instruments={fnoInstruments}
-                liveQuotesBySymbol={liveQuotesBySymbol}
-                feedMode={feedMode}
-                onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
-                onOpenIndexChain={(sym) => {
-                  handleChangeSymbol(sym);
-                  setActiveTab('OPTION_CHAIN');
-                }}
-              />
-            )}
-          </div>
-        )}
+          {activeTab === 'POSITIONS' && (
+            <PositionsView
+              legs={legs}
+              activeSymbol={symbol}
+              activeExpiryId={selectedExpiryId}
+              chain={chain}
+              liveChainsByKey={liveChainsByKey}
+              liveQuotesBySymbol={liveQuotesBySymbol}
+              feedMode={feedMode}
+              liveStatus={liveStatus}
+              onRefresh={refreshOffActiveContracts}
+              onGoAnalyse={() => {
+                setTradeSubTool('STRATEGY_BUILDER');
+                setActiveTab('TRADE');
+              }}
+            />
+          )}
 
-        {activeTab === 'WATCHLIST' && (
-          <WatchlistView
-            activeSymbol={symbol}
-            spot={spot}
-            prevClose={prevClose}
-            indiaVix={indiaVix}
-            pcr={pcr}
-            chain={chain}
-            instruments={fnoInstruments}
-            liveQuotesBySymbol={liveQuotesBySymbol}
-            feedMode={feedMode}
-            liveStatus={liveStatus}
-            onRefresh={() => refreshWatchlistLive(true)}
-            onSelectSymbol={(sym) => {
-              handleChangeSymbol(sym);
-              setActiveTab('OPTION_CHAIN');
-            }}
-          />
-        )}
-
-        {activeTab === 'POSITIONS' && (
-          <PositionsView
-            legs={legs}
-            activeSymbol={symbol}
-            activeExpiryId={selectedExpiryId}
-            chain={chain}
-            liveChainsByKey={liveChainsByKey}
-            liveQuotesBySymbol={liveQuotesBySymbol}
-            feedMode={feedMode}
-            liveStatus={liveStatus}
-            onRefresh={refreshOffActiveContracts}
-            onGoAnalyse={() => {
-              setTradeSubTool('STRATEGY_BUILDER');
-              setActiveTab('TRADE');
-            }}
-          />
-        )}
-
-        {activeTab === 'ORDERS' && (
-          <OrdersView
-            orders={orders}
-            activeSymbol={symbol}
-            activeExpiryId={selectedExpiryId}
-            chain={chain}
-            liveChainsByKey={liveChainsByKey}
-            feedMode={feedMode}
-            liveStatus={liveStatus}
-            onRefresh={refreshOffActiveContracts}
-            onClearOrders={() => setOrders([])}
-          />
-        )}
+          {activeTab === 'ORDERS' && (
+            <OrdersView
+              orders={orders}
+              activeSymbol={symbol}
+              activeExpiryId={selectedExpiryId}
+              chain={chain}
+              liveChainsByKey={liveChainsByKey}
+              feedMode={feedMode}
+              liveStatus={liveStatus}
+              onRefresh={refreshOffActiveContracts}
+              onClearOrders={() => setOrders([])}
+            />
+          )}
         </ErrorBoundary>
       </main>
 
