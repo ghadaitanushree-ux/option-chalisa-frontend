@@ -161,6 +161,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         scannerLinkedIds: initialMerge.scannerLinkedIds,
         showOiProfile: true,
         annotations: [],
+        annotationsByKey: {},
       },
       {
         id: 'pane-2',
@@ -172,6 +173,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         indicators: cloneDefaultIndicators(),
         showOiProfile: true,
         annotations: [],
+        annotationsByKey: {},
       },
       {
         id: 'pane-3',
@@ -183,6 +185,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         indicators: cloneDefaultIndicators(),
         showOiProfile: false,
         annotations: [],
+        annotationsByKey: {},
       },
       {
         id: 'pane-4',
@@ -194,6 +197,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         indicators: cloneDefaultIndicators(),
         showOiProfile: false,
         annotations: [],
+        annotationsByKey: {},
       },
     ];
   });
@@ -709,10 +713,17 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
             setFitNonce((n) => n + 1);
           }}
           onClearAll={() =>
-            handleUpdatePane(activePane.id, (prev) => ({
-              ...prev,
-              annotations: [],
-            }))
+            handleUpdatePane(activePane.id, (prev) => {
+              const nextMap = { ...(prev.annotationsByKey ?? {}) };
+              if (prev.activeAnnotationKey) {
+                nextMap[prev.activeAnnotationKey] = [];
+              }
+              return {
+                ...prev,
+                annotations: [],
+                annotationsByKey: nextMap,
+              };
+            })
           }
           theme={theme}
         />

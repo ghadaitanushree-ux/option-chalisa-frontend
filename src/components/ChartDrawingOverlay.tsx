@@ -19,25 +19,32 @@ import {
   Unlock,
 } from 'lucide-react';
 import { IChartApi, ISeriesApi } from 'lightweight-charts';
-import { CandleBar, ChartThemeMode } from '../utils/chartEngine';
+import {
+  CandleBar,
+  CandleTimeframe,
+  ChartThemeMode,
+  getBarChartTime,
+} from '../utils/chartEngine';
 
 export type DrawingTool =
   | 'CROSSHAIR'
   | 'TRENDLINE'
+  | 'CHANNEL'
   | 'HORIZONTAL'
   | 'RAY'
   | 'RECTANGLE'
   | 'MEASURE'
   | 'BRUSH'
   | 'TEXT'
-  | 'FIB'
-  | 'CHANNEL';
+  | 'FIB';
 
 export type DrawingLineStyle = 'solid' | 'dashed' | 'dotted';
 
 export interface ChartAnchor {
   logical: number;
   price: number;
+  timeSec?: number;
+  timeKey?: string;
 }
 
 export interface DrawingStyleProps {
@@ -76,6 +83,24 @@ interface DrawingToolbarProps {
   theme?: ChartThemeMode;
 }
 
+const ParallelChannelIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={1.75}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <line x1="4" y1="15" x2="18" y2="5" />
+    <line x1="6" y1="20" x2="20" y2="10" />
+    <circle cx="4" cy="15" r="1.4" fill="currentColor" />
+    <circle cx="18" cy="5" r="1.4" fill="currentColor" />
+  </svg>
+);
+
 const TOOL_ITEMS: {
   id: DrawingTool;
   label: string;
@@ -83,6 +108,7 @@ const TOOL_ITEMS: {
 }[] = [
   { id: 'CROSSHAIR', label: 'Select / Crosshair', icon: Crosshair },
   { id: 'TRENDLINE', label: 'Trendline', icon: TrendingUp },
+  { id: 'CHANNEL', label: 'Parallel Channel', icon: ParallelChannelIcon },
   { id: 'HORIZONTAL', label: 'Horizontal Line (S/R)', icon: Minus },
   { id: 'RAY', label: 'Ray', icon: ArrowUpRight },
   { id: 'RECTANGLE', label: 'Zone / Rectangle', icon: Square },
@@ -263,6 +289,7 @@ interface CanvasLayerProps {
   chartRef: React.MutableRefObject<IChartApi | null>;
   seriesRef: React.MutableRefObject<ISeriesApi<'Candlestick'> | null>;
   seriesKey: string;
+  timeframe?: CandleTimeframe;
   bars?: CandleBar[];
   layoutTick?: number;
   activeTool: DrawingTool;
@@ -302,10 +329,40 @@ function dashArrayForStyle(style: DrawingLineStyle | undefined): string | undefi
   return undefined;
 }
 
+function computeAutoChannelOffset(
+  p1: ChartAnchor,
+  p2: ChartAnchor,
+  bars: CandleBar[]
+): number {
+  const refPrice = Math.max((Math.abs(p1.price) + Math.abs(p2.price)) * 0.5, 1);
+  if (bars.length === 0) return Number((refPrice * 0.02).toFixed(2));
+
+  const i1 = Math.max(0, Math.min(bars.length - 1, Math.round(Math.min(p1.logical, p2.logical))));
+  const i2 = Math.max(0, Math.min(bars.length - 1, Math.round(Math.max(p1.logical, p2.logical))));
+  const span = Math.max(p2.logical - p1.logical, 1e-6);
+
+  let maxAbove = 0;
+  let maxBelow = 0;
+  for (let i = i1; i <= i2; i++) {
+    const baseAtI = p1.price + ((p2.price - p1.price) * (i - p1.logical)) / span;
+    const above = bars[i].high - baseAtI;
+    const below = baseAtI - bars[i].low;
+    if (above > maxAbove) maxAbove = above;
+    if (below > maxBelow) maxBelow = below;
+  }
+
+  const chosen = maxAbove >= maxBelow ? maxAbove : -maxBelow;
+  if (Math.abs(chosen) >= refPrice * 0.002) {
+    return Number(chosen.toFixed(2));
+  }
+  return Number((refPrice * 0.02).toFixed(2));
+}
+
 export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
   chartRef,
   seriesRef,
   seriesKey,
+  timeframe = '15m',
   bars = [],
   layoutTick = 0,
   activeTool,
@@ -345,10 +402,20 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
   } | null>(null);
   const [dragState, setDragState] = useState<{
     id: string;
-    handle: 'p1' | 'p2' | 'move';
+    handle: 'p1' | 'p2' | 'offset' | 'move';
     startAnchor: ChartAnchor;
     origAnn: ChartAnnotation;
   } | null>(null);
+
+  const barIndexLookup = useMemo(() => {
+    const byKey = new Map<string, number>();
+    const bySec = new Map<number, number>();
+    for (let i = 0; i < bars.length; i++) {
+      if (bars[i].timeKey) byKey.set(bars[i].timeKey, i);
+      bySec.set(bars[i].timeSec, i);
+    }
+    return { byKey, bySec };
+  }, [bars]);
 
   // Force SVG re-projection whenever visible time/price range changes
   useEffect(() => {
@@ -369,29 +436,48 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
     }
   }, [chartRef, seriesKey, layoutTick]);
 
-  // Also re-project after mount / resize / pan / tool changes
+  // Double-RAF re-project after mount / resize / pan / timeframe switch
   useEffect(() => {
-    const id = window.requestAnimationFrame(() =>
-      setTick((t) => (t + 1) % 1000000)
-    );
-    return () => window.cancelAnimationFrame(id);
-  }, [annotations, activeTool, seriesKey, layoutTick, hideDrawings]);
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      setTick((t) => (t + 1) % 1000000);
+      raf2 = window.requestAnimationFrame(() => {
+        setTick((t) => (t + 1) % 1000000);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [annotations, activeTool, seriesKey, timeframe, bars, layoutTick, hideDrawings]);
 
-  // Reset pending multi-click draft when switching tools or symbol
+  // Reset pending multi-click draft when switching tools, symbol, or timeframe
   useEffect(() => {
     setDraftAnchor(null);
     setHoverAnchor(null);
     setBrushPoints([]);
     setTextDraft(null);
+    setDragState(null);
   }, [activeTool, seriesKey]);
 
-  const snapPriceToOhlc = useCallback(
-    (logical: number, rawPrice: number): number => {
-      if (!magnetEnabled || bars.length === 0) return rawPrice;
-      const idx = Math.max(0, Math.min(bars.length - 1, Math.round(logical)));
-      const bar = bars[idx];
-      if (!bar) return rawPrice;
-      const candidates = [bar.open, bar.high, bar.low, bar.close];
+  const enrichAnchor = useCallback(
+    (logical: number, rawPrice: number, applyMagnet: boolean): ChartAnchor => {
+      const roundedIdx = Math.round(logical);
+      const inBounds = roundedIdx >= 0 && roundedIdx < bars.length;
+      const bar = inBounds ? bars[roundedIdx] : undefined;
+
+      if (!applyMagnet || !bar) {
+        return bar
+          ? {
+              logical,
+              price: rawPrice,
+              timeSec: bar.timeSec,
+              timeKey: bar.timeKey,
+            }
+          : { logical, price: rawPrice };
+      }
+
+      const candidates = [bar.high, bar.low, bar.open, bar.close];
       let best = candidates[0];
       let bestDist = Math.abs(rawPrice - best);
       for (let i = 1; i < candidates.length; i++) {
@@ -401,9 +487,15 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           bestDist = d;
         }
       }
-      return best;
+
+      return {
+        logical: roundedIdx,
+        price: best,
+        timeSec: bar.timeSec,
+        timeKey: bar.timeKey,
+      };
     },
-    [magnetEnabled, bars]
+    [bars]
   );
 
   const pixelToAnchor = useCallback(
@@ -425,45 +517,76 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         const logical = chart.timeScale().coordinateToLogical(x);
         const rawPrice = series.coordinateToPrice(y);
         if (logical === null || rawPrice === null) return null;
-        const price = applyMagnet
-          ? snapPriceToOhlc(Number(logical), Number(rawPrice))
-          : Number(rawPrice);
-        return {
-          anchor: { logical: Number(logical), price },
-          x,
-          y,
-        };
+        const anchor = enrichAnchor(
+          Number(logical),
+          Number(rawPrice),
+          Boolean(applyMagnet && magnetEnabled)
+        );
+        return { anchor, x, y };
       } catch {
         return null;
       }
     },
-    [chartRef, seriesRef, snapPriceToOhlc]
+    [chartRef, seriesRef, enrichAnchor, magnetEnabled]
+  );
+
+  const resolveAnchorBarIndex = useCallback(
+    (anchor: ChartAnchor): number | null => {
+      if (anchor.timeKey !== undefined) {
+        const idx = barIndexLookup.byKey.get(anchor.timeKey);
+        if (idx !== undefined) return idx;
+      }
+      if (anchor.timeSec !== undefined) {
+        const idx = barIndexLookup.bySec.get(anchor.timeSec);
+        if (idx !== undefined) return idx;
+      }
+      return null;
+    },
+    [barIndexLookup]
   );
 
   const anchorToPixel = useCallback(
     (anchor: ChartAnchor): { x: number; y: number } | null => {
       const chart = chartRef.current;
       const series = seriesRef.current;
-      if (!chart || !series) return null;
+      if (!chart || !series || bars.length === 0) return null;
 
       try {
-        const x = chart.timeScale().logicalToCoordinate(anchor.logical as never);
+        let x: number | null = null;
+        const matchedIdx = resolveAnchorBarIndex(anchor);
+        if (matchedIdx !== null && bars[matchedIdx]) {
+          const tx = chart
+            .timeScale()
+            .timeToCoordinate(getBarChartTime(bars[matchedIdx], timeframe));
+          if (tx !== null && Number.isFinite(tx)) {
+            x = Number(tx);
+          } else {
+            const lx = chart.timeScale().logicalToCoordinate(matchedIdx as never);
+            if (lx !== null && Number.isFinite(lx)) x = Number(lx);
+          }
+        }
+        if (x === null) {
+          const lx = chart.timeScale().logicalToCoordinate(anchor.logical as never);
+          if (lx !== null && Number.isFinite(lx)) {
+            x = Number(lx);
+          }
+        }
         const y = series.priceToCoordinate(anchor.price);
         if (x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y)) {
           return null;
         }
-        return { x: Number(x), y: Number(y) };
+        return { x, y: Number(y) };
       } catch {
         return null;
       }
     },
-    [chartRef, seriesRef]
+    [chartRef, seriesRef, bars, timeframe, resolveAnchorBarIndex]
   );
 
   const priceToY = useCallback(
     (price: number): number | null => {
       const series = seriesRef.current;
-      if (!series) return null;
+      if (!series || bars.length === 0) return null;
       try {
         const y = series.priceToCoordinate(price);
         return y !== null && Number.isFinite(y) ? Number(y) : null;
@@ -471,7 +594,26 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         return null;
       }
     },
-    [seriesRef]
+    [seriesRef, bars.length]
+  );
+
+  const shiftAnchor = useCallback(
+    (origAnchor: ChartAnchor, dLog: number, dPrice: number): ChartAnchor => {
+      const nextLogical = origAnchor.logical + dLog;
+      const nextPrice = origAnchor.price + dPrice;
+      const roundedIdx = Math.round(nextLogical);
+      const bar =
+        roundedIdx >= 0 && roundedIdx < bars.length ? bars[roundedIdx] : undefined;
+      return bar
+        ? {
+            logical: nextLogical,
+            price: nextPrice,
+            timeSec: bar.timeSec,
+            timeKey: bar.timeKey,
+          }
+        : { logical: nextLogical, price: nextPrice };
+    },
+    [bars]
   );
 
   // Drag handler for selected drawings
@@ -490,11 +632,24 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         } as Partial<ChartAnnotation>);
       } else if (orig.kind === 'TEXT') {
         onUpdateAnnotation(orig.id, {
-          anchor: {
-            logical: orig.anchor.logical + dLog,
-            price: orig.anchor.price + dPrice,
-          },
+          anchor: shiftAnchor(orig.anchor, dLog, dPrice),
         } as Partial<ChartAnnotation>);
+      } else if (orig.kind === 'CHANNEL') {
+        if (dragState.handle === 'p1') {
+          onUpdateAnnotation(orig.id, { p1: hit.anchor } as Partial<ChartAnnotation>);
+        } else if (dragState.handle === 'p2') {
+          onUpdateAnnotation(orig.id, { p2: hit.anchor } as Partial<ChartAnnotation>);
+        } else if (dragState.handle === 'offset') {
+          const midBasePrice = (orig.p1.price + orig.p2.price) * 0.5;
+          onUpdateAnnotation(orig.id, {
+            offsetPrice: Number((hit.anchor.price - midBasePrice).toFixed(2)),
+          } as Partial<ChartAnnotation>);
+        } else {
+          onUpdateAnnotation(orig.id, {
+            p1: shiftAnchor(orig.p1, dLog, dPrice),
+            p2: shiftAnchor(orig.p2, dLog, dPrice),
+          } as Partial<ChartAnnotation>);
+        }
       } else if (
         orig.kind === 'TRENDLINE' ||
         orig.kind === 'RAY' ||
@@ -508,22 +663,13 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           onUpdateAnnotation(orig.id, { p2: hit.anchor } as Partial<ChartAnnotation>);
         } else {
           onUpdateAnnotation(orig.id, {
-            p1: {
-              logical: orig.p1.logical + dLog,
-              price: orig.p1.price + dPrice,
-            },
-            p2: {
-              logical: orig.p2.logical + dLog,
-              price: orig.p2.price + dPrice,
-            },
+            p1: shiftAnchor(orig.p1, dLog, dPrice),
+            p2: shiftAnchor(orig.p2, dLog, dPrice),
           } as Partial<ChartAnnotation>);
         }
       } else if (orig.kind === 'BRUSH') {
         onUpdateAnnotation(orig.id, {
-          points: orig.points.map((pt) => ({
-            logical: pt.logical + dLog,
-            price: pt.price + dPrice,
-          })),
+          points: orig.points.map((pt) => shiftAnchor(pt, dLog, dPrice)),
         } as Partial<ChartAnnotation>);
       }
     };
@@ -535,7 +681,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
-  }, [dragState, pixelToAnchor, onUpdateAnnotation]);
+  }, [dragState, pixelToAnchor, onUpdateAnnotation, shiftAnchor]);
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (activeTool === 'CROSSHAIR') {
@@ -597,6 +743,17 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           p1: draftAnchor,
           p2: hit.anchor,
           color: defaultColor,
+          lineWidth: 2,
+          lineStyle: 'solid',
+        });
+      } else if (activeTool === 'CHANNEL') {
+        onAddAnnotation({
+          id,
+          kind: 'CHANNEL',
+          p1: draftAnchor,
+          p2: hit.anchor,
+          offsetPrice: computeAutoChannelOffset(draftAnchor, hit.anchor, bars),
+          color: '#2563EB',
           lineWidth: 2,
           lineStyle: 'solid',
         });
@@ -706,7 +863,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
   const startAnnotationDrag = (
     e: React.PointerEvent<SVGElement>,
     ann: ChartAnnotation,
-    handle: 'p1' | 'p2' | 'move'
+    handle: 'p1' | 'p2' | 'offset' | 'move'
   ) => {
     if (activeTool !== 'CROSSHAIR') return;
     e.stopPropagation();
@@ -723,6 +880,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
   };
 
   const previewAnnotation: ChartAnnotation | null = (() => {
+    if (bars.length === 0) return null;
     if (activeTool === 'BRUSH' && brushPoints.length > 1) {
       return {
         id: 'preview-brush',
@@ -740,6 +898,18 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         kind: 'TRENDLINE',
         p1: draftAnchor,
         p2: hoverAnchor,
+        color: '#2563EB',
+        lineWidth: 2,
+        lineStyle: 'solid',
+      };
+    }
+    if (activeTool === 'CHANNEL') {
+      return {
+        id: 'preview',
+        kind: 'CHANNEL',
+        p1: draftAnchor,
+        p2: hoverAnchor,
+        offsetPrice: computeAutoChannelOffset(draftAnchor, hoverAnchor, bars),
         color: '#2563EB',
         lineWidth: 2,
         lineStyle: 'solid',
@@ -792,13 +962,16 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
     return null;
   })();
 
-  const visibleItems = hideDrawings
-    ? previewAnnotation
-      ? [previewAnnotation]
-      : []
-    : previewAnnotation
-    ? [...annotations, previewAnnotation]
-    : annotations;
+  const visibleItems =
+    bars.length === 0
+      ? []
+      : hideDrawings
+      ? previewAnnotation
+        ? [previewAnnotation]
+        : []
+      : previewAnnotation
+      ? [...annotations, previewAnnotation]
+      : annotations;
 
   const svgWidth = svgRef.current?.clientWidth || 1000;
   const svgHeight = svgRef.current?.clientHeight || 500;
@@ -968,6 +1141,133 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
                 : undefined
             }
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+          />
+        </g>
+      );
+    }
+
+    if (ann.kind === 'CHANNEL') {
+      const a = anchorToPixel(ann.p1);
+      const b = anchorToPixel(ann.p2);
+      const a2Y = priceToY(ann.p1.price + ann.offsetPrice);
+      const b2Y = priceToY(ann.p2.price + ann.offsetPrice);
+      if (!a || !b || a2Y === null || b2Y === null) return null;
+
+      const midX = (a.x + b.x) * 0.5;
+      const midParallelY = (a2Y + b2Y) * 0.5;
+      const midCenterY1 = (a.y + a2Y) * 0.5;
+      const midCenterY2 = (b.y + b2Y) * 0.5;
+
+      return (
+        <g key={ann.id} className={interactiveCls}>
+          <polygon
+            points={`${a.x},${a.y} ${b.x},${b.y} ${b.x},${b2Y} ${a.x},${a2Y}`}
+            fill={strokeColor}
+            fillOpacity={isSelected ? 0.16 : 0.09}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={a.x}
+            y1={midCenterY1}
+            x2={b.x}
+            y2={midCenterY2}
+            stroke={strokeColor}
+            strokeOpacity={0.45}
+            strokeWidth={1}
+            strokeDasharray="4 4"
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+            stroke="transparent"
+            strokeWidth={10}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={a.x}
+            y1={a2Y}
+            x2={b.x}
+            y2={b2Y}
+            stroke="transparent"
+            strokeWidth={10}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
+          />
+          <line
+            x1={a.x}
+            y1={a2Y}
+            x2={b.x}
+            y2={b2Y}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          {ann.label && (
+            <text
+              x={midX}
+              y={Math.min((a.y + b.y) * 0.5, midParallelY) - 8}
+              textAnchor="middle"
+              fill={strokeColor}
+              fontSize="11"
+              fontWeight="700"
+            >
+              {ann.label}
+            </text>
+          )}
+          <circle
+            cx={a.x}
+            cy={a.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            className={
+              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                ? 'cursor-grab'
+                : undefined
+            }
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+          />
+          <circle
+            cx={b.x}
+            cy={b.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            className={
+              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                ? 'cursor-grab'
+                : undefined
+            }
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+          />
+          <circle
+            cx={midX}
+            cy={midParallelY}
+            r={isSelected ? 4.8 : 3.4}
+            fill={strokeColor}
+            stroke="#FFFFFF"
+            strokeWidth={1.5}
+            className={
+              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                ? 'cursor-ns-resize'
+                : undefined
+            }
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
           />
         </g>
       );

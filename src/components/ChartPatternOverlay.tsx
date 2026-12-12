@@ -1,8 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { IChartApi, ISeriesApi } from 'lightweight-charts';
-import { CandleBar, ChartThemeMode } from '../utils/chartEngine';
 import {
+  CandleBar,
+  CandleTimeframe,
+  ChartThemeMode,
+  getBarChartTime,
+} from '../utils/chartEngine';
+import {
+  AutoTrendChannel,
+  AutoTrendlineSegment,
   DetectedChartPattern,
+  detectAutoTrendChannel,
   detectChartSwingPattern,
 } from '../utils/chartPatterns';
 
@@ -10,10 +18,12 @@ interface ChartPatternOverlayProps {
   chartRef: React.MutableRefObject<IChartApi | null>;
   seriesRef: React.MutableRefObject<ISeriesApi<'Candlestick'> | null>;
   seriesKey: string;
+  timeframe: CandleTimeframe;
   bars: CandleBar[];
   layoutTick: number;
   priceScaleWidth: number;
   visible: boolean;
+  showTrendChannel?: boolean;
   theme: ChartThemeMode;
 }
 
@@ -25,14 +35,63 @@ interface ProjectedPoint {
   price: number;
 }
 
+interface ProjectedTrendSegment {
+  kind: 'RESISTANCE' | 'SUPPORT';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  anchor2X: number;
+  anchor2Y: number;
+  startPrice: number;
+  endPrice: number;
+}
+
+function projectBarX(
+  chart: IChartApi,
+  bars: CandleBar[],
+  timeframe: CandleTimeframe,
+  index: number,
+  timeSec?: number,
+  timeKey?: string
+): number | null {
+  try {
+    let bar = bars[index];
+    if (
+      !bar ||
+      (timeKey && bar.timeKey !== timeKey) ||
+      (typeof timeSec === 'number' && bar.timeSec !== timeSec)
+    ) {
+      const byKey = timeKey ? bars.find((b) => b.timeKey === timeKey) : undefined;
+      const bySec =
+        !byKey && typeof timeSec === 'number'
+          ? bars.find((b) => b.timeSec === timeSec)
+          : undefined;
+      bar = byKey ?? bySec ?? bar;
+    }
+    if (bar) {
+      const tx = chart.timeScale().timeToCoordinate(getBarChartTime(bar, timeframe));
+      if (tx !== null && Number.isFinite(tx)) {
+        return Number(tx);
+      }
+    }
+    const lx = chart.timeScale().logicalToCoordinate(index as never);
+    return lx !== null && Number.isFinite(lx) ? Number(lx) : null;
+  } catch {
+    return null;
+  }
+}
+
 export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
   chartRef,
   seriesRef,
   seriesKey,
+  timeframe,
   bars,
   layoutTick,
   priceScaleWidth,
   visible,
+  showTrendChannel = true,
   theme,
 }) => {
   const isDark = theme === 'dark';
@@ -43,31 +102,63 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
     height: 0,
   });
 
-  // Re-project after lightweight-charts commits fitContent / setData
+  // Subscribe directly to timeScale range changes so pan/zoom/fitContent re-projects immediately
   useEffect(() => {
-    if (!visible || bars.length === 0) return;
-    const id = window.requestAnimationFrame(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const handleRange = () => {
+      setRafTick((t) => (t + 1) % 1000000);
+    };
+    try {
+      chart.timeScale().subscribeVisibleLogicalRangeChange(handleRange);
+      return () => {
+        try {
+          chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRange);
+        } catch {
+          // ignore teardown errors
+        }
+      };
+    } catch {
+      return undefined;
+    }
+  }, [chartRef, seriesKey, layoutTick]);
+
+  // Double-RAF after setData / fitContent so rightPriceScale & timeScale finish settling on timeframe switch
+  useEffect(() => {
+    if ((!visible && !showTrendChannel) || bars.length === 0) return;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
       const el = containerRef.current;
       if (el) {
         setBoxSize({ width: el.clientWidth, height: el.clientHeight });
       }
       setRafTick((t) => (t + 1) % 1000000);
+      raf2 = window.requestAnimationFrame(() => {
+        setRafTick((t) => (t + 1) % 1000000);
+      });
     });
-    return () => window.cancelAnimationFrame(id);
-  }, [visible, bars, seriesKey, layoutTick, priceScaleWidth]);
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [visible, showTrendChannel, bars, seriesKey, timeframe, layoutTick, priceScaleWidth]);
 
   const projection = useMemo<{
-    pattern: DetectedChartPattern;
+    pattern: DetectedChartPattern | null;
     projected: ProjectedPoint[];
     neckY: number | null;
     neckStartX: number;
     neckEndX: number;
+    trendChannel: AutoTrendChannel | null;
+    resistanceLine: ProjectedTrendSegment | null;
+    supportLine: ProjectedTrendSegment | null;
     width: number;
     height: number;
   } | null>(() => {
     void rafTick;
     void layoutTick;
-    if (!visible || bars.length < 12) return null;
+    void seriesKey;
+    if ((!visible && !showTrendChannel) || bars.length < 6) return null;
 
     const chart = chartRef.current;
     const series = seriesRef.current;
@@ -88,40 +179,50 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
       visibleRange = null;
     }
 
-    const pattern = detectChartSwingPattern(bars, visibleRange);
-    if (!pattern || pattern.points.length < 2) return null;
-
+    const pattern = visible ? detectChartSwingPattern(bars, visibleRange) : null;
     const projected: ProjectedPoint[] = [];
-    for (const pt of pattern.points) {
-      try {
-        const x = chart.timeScale().logicalToCoordinate(pt.index as never);
-        const y = series.priceToCoordinate(pt.price);
-        if (
-          x !== null &&
-          y !== null &&
-          Number.isFinite(x) &&
-          Number.isFinite(y)
-        ) {
-          projected.push({
-            x: Number(x),
-            y: Number(y),
-            role: pt.role,
-            label: pt.label,
-            price: pt.price,
-          });
+
+    if (pattern && pattern.points.length >= 2) {
+      for (const pt of pattern.points) {
+        try {
+          const x = projectBarX(
+            chart,
+            bars,
+            timeframe,
+            pt.index,
+            pt.timeSec,
+            pt.timeKey
+          );
+          const y = series.priceToCoordinate(pt.price);
+          if (
+            x !== null &&
+            y !== null &&
+            Number.isFinite(x) &&
+            Number.isFinite(y)
+          ) {
+            projected.push({
+              x,
+              y: Number(y),
+              role: pt.role,
+              label: pt.label,
+              price: pt.price,
+            });
+          }
+        } catch {
+          // ignore coordinate projection errors during transitions
         }
-      } catch {
-        // ignore coordinate projection errors during transitions
       }
     }
 
-    if (projected.length < 2) return null;
-
     let neckY: number | null = null;
-    let neckStartX = projected[0].x;
-    let neckEndX = projected[projected.length - 1].x;
+    let neckStartX = projected[0]?.x ?? 0;
+    let neckEndX = projected[projected.length - 1]?.x ?? 0;
 
-    if (typeof pattern.necklinePrice === 'number') {
+    if (
+      pattern &&
+      projected.length >= 2 &&
+      typeof pattern.necklinePrice === 'number'
+    ) {
       try {
         const y = series.priceToCoordinate(pattern.necklinePrice);
         if (y !== null && Number.isFinite(y)) {
@@ -143,18 +244,96 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
       }
     }
 
+    const projectTrendSegment = (
+      seg: AutoTrendlineSegment | null
+    ): ProjectedTrendSegment | null => {
+      if (!seg) return null;
+      try {
+        const x1 = projectBarX(
+          chart,
+          bars,
+          timeframe,
+          seg.start.index,
+          seg.start.timeSec,
+          seg.start.timeKey
+        );
+        const y1 = series.priceToCoordinate(seg.start.price);
+        const anchor2X = projectBarX(
+          chart,
+          bars,
+          timeframe,
+          seg.anchor2.index,
+          seg.anchor2.timeSec,
+          seg.anchor2.timeKey
+        );
+        const anchor2Y = series.priceToCoordinate(seg.anchor2.price);
+        const x2 = projectBarX(
+          chart,
+          bars,
+          timeframe,
+          seg.endIndex,
+          seg.endTimeSec,
+          seg.endTimeKey
+        );
+        const y2 = series.priceToCoordinate(seg.endPrice);
+
+        if (
+          x1 === null ||
+          y1 === null ||
+          anchor2X === null ||
+          anchor2Y === null ||
+          x2 === null ||
+          y2 === null ||
+          !Number.isFinite(y1) ||
+          !Number.isFinite(anchor2Y) ||
+          !Number.isFinite(y2)
+        ) {
+          return null;
+        }
+        return {
+          kind: seg.kind,
+          x1,
+          y1: Number(y1),
+          x2,
+          y2: Number(y2),
+          anchor2X,
+          anchor2Y: Number(anchor2Y),
+          startPrice: seg.start.price,
+          endPrice: seg.endPrice,
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    const trendChannel = showTrendChannel
+      ? detectAutoTrendChannel(bars, visibleRange)
+      : null;
+    const resistanceLine = projectTrendSegment(trendChannel?.resistance ?? null);
+    const supportLine = projectTrendSegment(trendChannel?.support ?? null);
+
+    if (projected.length < 2 && !resistanceLine && !supportLine) {
+      return null;
+    }
+
     return {
-      pattern,
+      pattern: projected.length >= 2 ? pattern : null,
       projected,
       neckY,
       neckStartX,
       neckEndX,
+      trendChannel,
+      resistanceLine,
+      supportLine,
       width,
       height,
     };
   }, [
     visible,
+    showTrendChannel,
     bars,
+    seriesKey,
+    timeframe,
     chartRef,
     seriesRef,
     layoutTick,
@@ -163,7 +342,7 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
     boxSize.height,
   ]);
 
-  if (!visible || !projection) {
+  if ((!visible && !showTrendChannel) || !projection) {
     return (
       <div
         ref={containerRef}
@@ -174,25 +353,34 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
     );
   }
 
-  const { pattern, projected, neckY, neckStartX, neckEndX, width, height } =
-    projection;
+  const {
+    pattern,
+    projected,
+    neckY,
+    neckStartX,
+    neckEndX,
+    resistanceLine,
+    supportLine,
+    width,
+    height,
+  } = projection;
 
   const isWM =
-    pattern.kind === 'W_PATTERN' || pattern.kind === 'M_PATTERN';
+    pattern?.kind === 'W_PATTERN' || pattern?.kind === 'M_PATTERN';
 
   const swingStroke =
-    pattern.kind === 'W_PATTERN'
+    pattern?.kind === 'W_PATTERN'
       ? '#089981'
-      : pattern.kind === 'M_PATTERN'
+      : pattern?.kind === 'M_PATTERN'
       ? '#F23645'
       : isDark
       ? 'rgba(56, 189, 248, 0.72)'
       : 'rgba(37, 99, 235, 0.68)';
 
   const necklineStroke =
-    pattern.kind === 'W_PATTERN'
+    pattern?.kind === 'W_PATTERN'
       ? '#089981'
-      : pattern.kind === 'M_PATTERN'
+      : pattern?.kind === 'M_PATTERN'
       ? '#F23645'
       : swingStroke;
 
@@ -204,20 +392,20 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
     .join(' ');
 
   const hasNeckline =
-    isWM && neckY !== null && typeof pattern.necklinePrice === 'number';
-  const neckTagText = hasNeckline
-    ? `${pattern.levelLabel ?? pattern.title} · ${pattern.necklinePrice!.toLocaleString(
-        'en-IN',
-        {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
-        }
-      )}`
-    : '';
+    Boolean(isWM && neckY !== null && typeof pattern?.necklinePrice === 'number');
+  const neckTagText =
+    hasNeckline && pattern?.necklinePrice !== undefined
+      ? `${pattern.levelLabel ?? pattern.title} · ${pattern.necklinePrice.toLocaleString(
+          'en-IN',
+          {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          }
+        )}`
+      : '';
 
-  // Anchor neckline label near the center-to-breakout segment without extending the neckline line past breakout
   const badgeTop =
-    neckY !== null
+    neckY !== null && pattern
       ? pattern.kind === 'W_PATTERN'
         ? neckY > 30
           ? neckY - 25
@@ -245,6 +433,102 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
       className="pointer-events-none absolute left-0 top-0 z-[6] overflow-hidden select-none"
     >
       <svg width={width} height={height} className="block h-full w-full">
+        {/* Subtle Candle-Anchored Channel Fill when both Resistance & Support Swing Lines exist */}
+        {resistanceLine && supportLine && (
+          <polygon
+            points={`${resistanceLine.x1.toFixed(1)},${resistanceLine.y1.toFixed(
+              1
+            )} ${resistanceLine.x2.toFixed(1)},${resistanceLine.y2.toFixed(
+              1
+            )} ${supportLine.x2.toFixed(1)},${supportLine.y2.toFixed(
+              1
+            )} ${supportLine.x1.toFixed(1)},${supportLine.y1.toFixed(1)}`}
+            fill={isDark ? 'rgba(56, 189, 248, 0.055)' : 'rgba(37, 99, 235, 0.045)'}
+          />
+        )}
+
+        {/* Auto Resistance Trendline Snapped to Exact Swing Highs */}
+        {resistanceLine && (
+          <g>
+            <line
+              x1={resistanceLine.x1}
+              y1={resistanceLine.y1}
+              x2={resistanceLine.x2}
+              y2={resistanceLine.y2}
+              stroke={haloStroke}
+              strokeWidth={3}
+              strokeDasharray="5 3"
+            />
+            <line
+              x1={resistanceLine.x1}
+              y1={resistanceLine.y1}
+              x2={resistanceLine.x2}
+              y2={resistanceLine.y2}
+              stroke="#F23645"
+              strokeOpacity={0.82}
+              strokeWidth={1.55}
+              strokeDasharray="5 3"
+            />
+            <circle
+              cx={resistanceLine.x1}
+              cy={resistanceLine.y1}
+              r={3}
+              fill="#F23645"
+              stroke={isDark ? '#0d1117' : '#ffffff'}
+              strokeWidth={1.2}
+            />
+            <circle
+              cx={resistanceLine.anchor2X}
+              cy={resistanceLine.anchor2Y}
+              r={3}
+              fill="#F23645"
+              stroke={isDark ? '#0d1117' : '#ffffff'}
+              strokeWidth={1.2}
+            />
+          </g>
+        )}
+
+        {/* Auto Support Trendline Snapped to Exact Swing Lows */}
+        {supportLine && (
+          <g>
+            <line
+              x1={supportLine.x1}
+              y1={supportLine.y1}
+              x2={supportLine.x2}
+              y2={supportLine.y2}
+              stroke={haloStroke}
+              strokeWidth={3}
+              strokeDasharray="5 3"
+            />
+            <line
+              x1={supportLine.x1}
+              y1={supportLine.y1}
+              x2={supportLine.x2}
+              y2={supportLine.y2}
+              stroke="#089981"
+              strokeOpacity={0.85}
+              strokeWidth={1.55}
+              strokeDasharray="5 3"
+            />
+            <circle
+              cx={supportLine.x1}
+              cy={supportLine.y1}
+              r={3}
+              fill="#089981"
+              stroke={isDark ? '#0d1117' : '#ffffff'}
+              strokeWidth={1.2}
+            />
+            <circle
+              cx={supportLine.anchor2X}
+              cy={supportLine.anchor2Y}
+              r={3}
+              fill="#089981"
+              stroke={isDark ? '#0d1117' : '#ffffff'}
+              strokeWidth={1.2}
+            />
+          </g>
+        )}
+
         {/* Horizontal Neckline strictly from Center Neckline Peak/Trough to Breakout/Breakdown Candle */}
         {hasNeckline && neckY !== null && neckEndX > neckStartX && (
           <>
@@ -269,95 +553,100 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
           </>
         )}
 
-        {/* W / M 5-Point Swing Polyline */}
-        <polyline
-          fill="none"
-          stroke={haloStroke}
-          strokeWidth={isWM ? 4.2 : 3.2}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          points={polylinePoints}
-        />
-        <polyline
-          fill="none"
-          stroke={swingStroke}
-          strokeWidth={isWM ? 2.25 : 1.65}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          points={polylinePoints}
-        />
+        {/* W / M or Recent Swing H/L Polyline */}
+        {pattern && projected.length >= 2 && (
+          <>
+            <polyline
+              fill="none"
+              stroke={haloStroke}
+              strokeWidth={isWM ? 4.2 : 3.2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={polylinePoints}
+            />
+            <polyline
+              fill="none"
+              stroke={swingStroke}
+              strokeWidth={isWM ? 2.25 : 1.65}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={polylinePoints}
+            />
+          </>
+        )}
 
-        {/* Peak, Trough, Neckline & Exact Breakout/Breakdown Markers */}
-        {projected.map((pt, idx) => {
-          const isNeck = pt.role === 'NECK';
-          const isBreak = pt.role === 'BREAKOUT';
-          const nodeColor =
-            isNeck || isBreak ? necklineStroke : swingStroke;
-          const isTopNode =
-            pt.role === 'PEAK' ||
-            (isNeck && pattern.kind === 'W_PATTERN') ||
-            (isBreak && pattern.kind === 'W_PATTERN');
+        {/* Peak (H), Trough (L), Neckline & Exact Breakout/Breakdown Markers */}
+        {pattern &&
+          projected.map((pt, idx) => {
+            const isNeck = pt.role === 'NECK';
+            const isBreak = pt.role === 'BREAKOUT';
+            const nodeColor =
+              isNeck || isBreak ? necklineStroke : swingStroke;
+            const isTopNode =
+              pt.role === 'PEAK' ||
+              (isNeck && pattern.kind === 'W_PATTERN') ||
+              (isBreak && pattern.kind === 'W_PATTERN');
 
-          const labelX = clampX(pt.x, 26, Math.max(26, width - 26));
-          let labelY = isTopNode
-            ? Math.max(12, pt.y - 9)
-            : Math.min(height - 7, pt.y + 14);
+            const labelX = clampX(pt.x, 26, Math.max(26, width - 26));
+            let labelY = isTopNode
+              ? Math.max(12, pt.y - 9)
+              : Math.min(height - 7, pt.y + 14);
 
-          if (isBreak && isWM && hasNeckline && neckY !== null) {
-            labelY =
-              pattern.kind === 'W_PATTERN'
-                ? Math.max(12, pt.y - 11)
-                : Math.min(height - 7, pt.y + 15);
-          }
+            if (isBreak && isWM && hasNeckline && neckY !== null) {
+              labelY =
+                pattern.kind === 'W_PATTERN'
+                  ? Math.max(12, pt.y - 11)
+                  : Math.min(height - 7, pt.y + 15);
+            }
 
-          const collides = placedLabels.some(
-            (p) => Math.abs(labelX - p.x) < 42 && Math.abs(labelY - p.y) < 13
-          );
-          const showLabel = Boolean(pt.label) && (isWM || !collides);
-          if (showLabel) {
-            placedLabels.push({ x: labelX, y: labelY });
-          }
+            const collides = placedLabels.some(
+              (p) => Math.abs(labelX - p.x) < 42 && Math.abs(labelY - p.y) < 13
+            );
+            const showLabel = Boolean(pt.label) && (isWM || !collides);
+            if (showLabel) {
+              placedLabels.push({ x: labelX, y: labelY });
+            }
 
-          return (
-            <g key={`pat-pt-${idx}`}>
-              {isBreak && isWM && (
+            return (
+              <g key={`pat-pt-${seriesKey}-${idx}`}>
+                {isBreak && isWM && (
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={7}
+                    fill="none"
+                    stroke={nodeColor}
+                    strokeWidth={1.3}
+                    strokeOpacity={0.55}
+                  />
+                )}
                 <circle
                   cx={pt.x}
                   cy={pt.y}
-                  r={7}
-                  fill="none"
-                  stroke={nodeColor}
-                  strokeWidth={1.3}
-                  strokeOpacity={0.55}
-                />
-              )}
-              <circle
-                cx={pt.x}
-                cy={pt.y}
-                r={isNeck || isBreak ? 4.2 : 3.4}
-                fill={nodeColor}
-                stroke={isDark ? '#0d1117' : '#ffffff'}
-                strokeWidth={1.5}
-              />
-              {showLabel && pt.label && (
-                <text
-                  x={labelX}
-                  y={labelY}
-                  textAnchor="middle"
-                  fontSize="9.5"
-                  fontWeight="700"
-                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  r={isNeck || isBreak ? 4.2 : 3.4}
                   fill={nodeColor}
-                  stroke={haloStroke}
-                  strokeWidth={2.5}
-                  paintOrder="stroke"
-                >
-                  {pt.label}
-                </text>
-              )}
-            </g>
-          );
-        })}
+                  stroke={isDark ? '#0d1117' : '#ffffff'}
+                  strokeWidth={1.5}
+                />
+                {showLabel && pt.label && (
+                  <text
+                    x={labelX}
+                    y={labelY}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fontWeight="700"
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                    fill={nodeColor}
+                    stroke={haloStroke}
+                    strokeWidth={2.5}
+                    paintOrder="stroke"
+                  >
+                    {pt.label}
+                  </text>
+                )}
+              </g>
+            );
+          })}
       </svg>
 
       {/* Clean Breakout / Neckline Label anchored right beside exact breakout candle */}
@@ -388,3 +677,4 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
 function clampX(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
+

@@ -94,6 +94,8 @@ export interface ChartPaneConfig {
   scannerLinkedIds?: string[];
   showOiProfile: boolean;
   annotations: ChartAnnotation[];
+  annotationsByKey?: Record<string, ChartAnnotation[]>;
+  activeAnnotationKey?: string;
 }
 
 const EMPTY_BARS: CandleBar[] = [];
@@ -187,6 +189,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const [canvasHeight, setCanvasHeight] = useState(400);
   const [priceScaleWidth, setPriceScaleWidth] = useState(68);
   const [showPatternOverlay, setShowPatternOverlay] = useState(true);
+  const [showTrendChannel, setShowTrendChannel] = useState(true);
 
   // Per-pane market snapshot when pane.symbol !== appSymbol
   const [externalSnapshot, setExternalSnapshot] =
@@ -226,74 +229,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     }
   }, [isActive]);
 
-  // Delete selected annotation on Backspace / Delete when active
-  useEffect(() => {
-    if (!isActive || !selectedAnnId) return;
-    const handleKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT')
-      ) {
-        return;
-      }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (lockAllDrawings) return;
-        const targetAnn = pane.annotations.find((a) => a.id === selectedAnnId);
-        if (targetAnn?.locked) return;
-        e.preventDefault();
-        onUpdatePane(pane.id, (prev) => ({
-          ...prev,
-          annotations: prev.annotations.filter((a) => a.id !== selectedAnnId),
-        }));
-        setSelectedAnnId(null);
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [isActive, selectedAnnId, lockAllDrawings, pane.annotations, pane.id, onUpdatePane]);
-
   const usesAppMarket = pane.symbol.toUpperCase() === appSymbol.toUpperCase();
 
-  // Fetch symbol expiries/option-chain snapshot whenever an independent symbol is picked
-  useEffect(() => {
-    if (usesAppMarket) {
-      setExternalSnapshot(null);
-      return;
-    }
-
-    let cancelled = false;
-    const fallbackSnap = buildFallbackSymbolSnapshot(pane.symbol, instruments);
-    setExternalSnapshot(fallbackSnap);
-
-    const cleanBase = normalizeRestBaseUrl(feedConfig.restUrl);
-
-    void fetchBackendSymbolSnapshot(
-      pane.symbol,
-      cleanBase,
-      feedConfig.apiToken,
-      pane.expiryId,
-      instruments
-    ).then((snap) => {
-      if (!cancelled && snap) {
-        setExternalSnapshot(snap);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    usesAppMarket,
-    pane.symbol,
-    pane.expiryId,
-    instruments,
-    feedConfig.restUrl,
-    feedConfig.apiToken,
-  ]);
-
+  // Compute option & contract metadata before deriving series / annotation scope keys
   const spot = usesAppMarket ? appSpot : externalSnapshot?.spot ?? appSpot;
   const prevClose = usesAppMarket
     ? appPrevClose
@@ -333,6 +271,150 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const optionSide: OptionType = pane.instrumentMode === 'PE' ? 'PE' : 'CE';
   const isOptionMode =
     pane.instrumentMode === 'CE' || pane.instrumentMode === 'PE';
+
+  const contractScopeId = isOptionMode
+    ? `${resolvedStrike}-${activeExpiry.id}`
+    : pane.instrumentMode === 'FUT'
+    ? activeExpiry.id
+    : 'SPOT';
+
+  const annotationScopeKey = `${pane.symbol.toUpperCase()}|${pane.instrumentMode}|${contractScopeId}|${pane.timeframe}`;
+
+  const scopedAnnotations = useMemo(() => {
+    if (pane.annotationsByKey) {
+      return pane.annotationsByKey[annotationScopeKey] ?? [];
+    }
+    if (
+      pane.activeAnnotationKey &&
+      pane.activeAnnotationKey !== annotationScopeKey
+    ) {
+      return [];
+    }
+    return pane.annotations;
+  }, [
+    pane.annotationsByKey,
+    pane.activeAnnotationKey,
+    pane.annotations,
+    annotationScopeKey,
+  ]);
+
+  const updateScopedAnnotations = useCallback(
+    (updater: (prevList: ChartAnnotation[]) => ChartAnnotation[]) => {
+      onUpdatePane(pane.id, (prev) => {
+        const currentList = prev.annotationsByKey
+          ? prev.annotationsByKey[annotationScopeKey] ?? []
+          : prev.activeAnnotationKey &&
+            prev.activeAnnotationKey !== annotationScopeKey
+          ? []
+          : prev.annotations;
+        const nextList = updater(currentList);
+        return {
+          ...prev,
+          activeAnnotationKey: annotationScopeKey,
+          annotations: nextList,
+          annotationsByKey: {
+            ...(prev.annotationsByKey ?? {}),
+            [annotationScopeKey]: nextList,
+          },
+        };
+      });
+    },
+    [annotationScopeKey, onUpdatePane, pane.id]
+  );
+
+  // Sync active annotations list and clear stale selection whenever symbol/mode/timeframe changes
+  useEffect(() => {
+    setSelectedAnnId(null);
+    setHoveredTimeKey(null);
+    onUpdatePane(pane.id, (prev) => {
+      if (prev.activeAnnotationKey === annotationScopeKey && prev.annotationsByKey) {
+        return prev;
+      }
+      const nextList = prev.annotationsByKey?.[annotationScopeKey] ?? [];
+      return {
+        ...prev,
+        activeAnnotationKey: annotationScopeKey,
+        annotations: nextList,
+        annotationsByKey: {
+          ...(prev.annotationsByKey ?? {}),
+          [annotationScopeKey]: nextList,
+        },
+      };
+    });
+  }, [annotationScopeKey, pane.id, onUpdatePane]);
+
+  // Delete selected annotation on Backspace / Delete when active
+  useEffect(() => {
+    if (!isActive || !selectedAnnId) return;
+    const handleKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (lockAllDrawings) return;
+        const targetAnn = scopedAnnotations.find((a) => a.id === selectedAnnId);
+        if (targetAnn?.locked) return;
+        e.preventDefault();
+        updateScopedAnnotations((prevList) =>
+          prevList.filter((a) => a.id !== selectedAnnId)
+        );
+        setSelectedAnnId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [
+    isActive,
+    selectedAnnId,
+    lockAllDrawings,
+    scopedAnnotations,
+    updateScopedAnnotations,
+  ]);
+
+  // Fetch symbol expiries/option-chain snapshot whenever an independent symbol is picked
+  useEffect(() => {
+    if (usesAppMarket) {
+      setExternalSnapshot(null);
+      return;
+    }
+
+    let cancelled = false;
+    const fallbackSnap = buildFallbackSymbolSnapshot(pane.symbol, instruments);
+    setExternalSnapshot(fallbackSnap);
+
+    const cleanBase = normalizeRestBaseUrl(feedConfig.restUrl);
+
+    void fetchBackendSymbolSnapshot(
+      pane.symbol,
+      cleanBase,
+      feedConfig.apiToken,
+      pane.expiryId,
+      instruments
+    ).then((snap) => {
+      if (!cancelled && snap) {
+        setExternalSnapshot(snap);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    usesAppMarket,
+    pane.symbol,
+    pane.expiryId,
+    instruments,
+    feedConfig.restUrl,
+    feedConfig.apiToken,
+  ]);
+
+  // (Market snapshot fields computed above)
 
   const activeOptionContract = activeOptionRow
     ? optionSide === 'CE'
@@ -1099,6 +1181,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         // ignore
       }
       setOiLayoutTick((n) => (n + 1) % 1000000);
+      window.requestAnimationFrame(() => {
+        setOiLayoutTick((n) => (n + 1) % 1000000);
+      });
     };
 
     try {
@@ -1585,7 +1670,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             type="button"
             onClick={() => setShowPatternOverlay((v) => !v)}
             aria-pressed={showPatternOverlay}
-            title="Toggle W / M Pattern & Swing Breakout Overlay"
+            title="Toggle W / M Pattern & H / L Swing Overlay"
             className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold transition-colors ${
               showPatternOverlay
                 ? 'border-[#089981]/60 bg-[#089981]/15 text-[#089981]'
@@ -1595,6 +1680,22 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             }`}
           >
             W/M
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowTrendChannel((v) => !v)}
+            aria-pressed={showTrendChannel}
+            title="Toggle Auto Trendlines & Price Channel"
+            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold transition-colors ${
+              showTrendChannel
+                ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                : isDark
+                ? 'border-slate-700 bg-[#1e2532] text-slate-400 hover:border-slate-500 hover:text-white'
+                : 'border-slate-300 bg-white text-slate-500 hover:border-slate-400 hover:text-slate-900'
+            }`}
+          >
+            Trend
           </button>
 
           <button
@@ -2063,15 +2164,17 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             </div>
           )}
 
-        {/* Automatic W / M Pattern Swing Line + Breakout / Neckline Overlay */}
+        {/* Automatic W / M Pattern, H/L Swing Markers & Candle-Snapped Trendlines / Channel */}
         <ChartPatternOverlay
           chartRef={chartRef}
           seriesRef={candleSeriesRef}
           seriesKey={seriesKey}
+          timeframe={pane.timeframe}
           bars={candles}
           layoutTick={oiLayoutTick}
           priceScaleWidth={priceScaleWidth}
-          visible={showPatternOverlay && candles.length >= 8}
+          visible={showPatternOverlay && candles.length >= 6}
+          showTrendChannel={showTrendChannel && candles.length >= 6}
           theme={theme}
         />
 
@@ -2080,31 +2183,28 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           chartRef={chartRef}
           seriesRef={candleSeriesRef}
           seriesKey={seriesKey}
+          timeframe={pane.timeframe}
           bars={candles}
           layoutTick={oiLayoutTick}
           activeTool={isActive ? activeTool : 'CROSSHAIR'}
-          annotations={pane.annotations}
+          annotations={scopedAnnotations}
           selectedId={isActive ? selectedAnnId : null}
           onSelectAnnotation={(id) => {
             onActivate();
             setSelectedAnnId(id);
           }}
           onAddAnnotation={(ann) =>
-            onUpdatePane(pane.id, (prev) => ({
-              ...prev,
-              annotations: [...prev.annotations, ann],
-            }))
+            updateScopedAnnotations((prevList) => [...prevList, ann])
           }
           onUpdateAnnotation={(id, patch) =>
-            onUpdatePane(pane.id, (prev) => ({
-              ...prev,
-              annotations: prev.annotations.map((a) =>
+            updateScopedAnnotations((prevList) =>
+              prevList.map((a) =>
                 a.id === id ? ({ ...a, ...patch } as ChartAnnotation) : a
-              ),
-            }))
+              )
+            )
           }
           onCloneAnnotation={(id) => {
-            const src = pane.annotations.find((a) => a.id === id);
+            const src = scopedAnnotations.find((a) => a.id === id);
             if (!src) return;
             const cloneId = `ann-${Date.now()}`;
             let cloned: ChartAnnotation;
@@ -2133,17 +2233,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                 p2: { logical: src.p2.logical + 3, price: src.p2.price },
               };
             }
-            onUpdatePane(pane.id, (prev) => ({
-              ...prev,
-              annotations: [...prev.annotations, cloned],
-            }));
+            updateScopedAnnotations((prevList) => [...prevList, cloned]);
             setSelectedAnnId(cloneId);
           }}
           onDeleteAnnotation={(id) => {
-            onUpdatePane(pane.id, (prev) => ({
-              ...prev,
-              annotations: prev.annotations.filter((a) => a.id !== id),
-            }));
+            updateScopedAnnotations((prevList) =>
+              prevList.filter((a) => a.id !== id)
+            );
             if (selectedAnnId === id) setSelectedAnnId(null);
           }}
           onFinishTool={onFinishTool}

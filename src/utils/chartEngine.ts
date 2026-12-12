@@ -602,7 +602,11 @@ export function sanitizeAndSortCandles(
       !Number.isFinite(bar.high) ||
       !Number.isFinite(bar.low) ||
       !Number.isFinite(bar.close) ||
-      !Number.isFinite(bar.timeSec)
+      !Number.isFinite(bar.timeSec) ||
+      bar.open <= 0 ||
+      bar.high <= 0 ||
+      bar.low <= 0 ||
+      bar.close <= 0
     ) {
       continue;
     }

@@ -5,6 +5,7 @@ export type ChartPatternKind = 'W_PATTERN' | 'M_PATTERN' | 'RECENT_SWINGS';
 export interface PatternSwingPoint {
   index: number;
   timeSec: number;
+  timeKey?: string;
   price: number;
   role: 'PEAK' | 'TROUGH' | 'NECK' | 'BREAKOUT';
   label?: string;
@@ -22,9 +23,35 @@ export interface DetectedChartPattern {
   levelLabel?: string;
 }
 
+export interface AutoTrendAnchor {
+  index: number;
+  timeSec: number;
+  timeKey: string;
+  price: number;
+  kind: 'HIGH' | 'LOW';
+}
+
+export interface AutoTrendlineSegment {
+  kind: 'RESISTANCE' | 'SUPPORT';
+  start: AutoTrendAnchor;
+  anchor2: AutoTrendAnchor;
+  endIndex: number;
+  endTimeSec: number;
+  endTimeKey: string;
+  endPrice: number;
+  slopePerBar: number;
+}
+
+export interface AutoTrendChannel {
+  resistance: AutoTrendlineSegment | null;
+  support: AutoTrendlineSegment | null;
+  direction: 'UP' | 'DOWN' | 'SIDEWAYS';
+}
+
 interface RawPivot {
   index: number;
   timeSec: number;
+  timeKey: string;
   price: number;
   kind: 'PEAK' | 'TROUGH';
 }
@@ -40,7 +67,7 @@ function runZigZag(
   reversalAbs: number
 ): RawPivot[] {
   const pivots: RawPivot[] = [];
-  if (toIdx - fromIdx < 3) return pivots;
+  if (toIdx - fromIdx < 2) return pivots;
 
   let trend: 1 | -1 | 0 = 0;
   let highPrice = bars[fromIdx].high;
@@ -67,7 +94,8 @@ function runZigZag(
         pivots.push({
           index: lowIdx,
           timeSec: bars[lowIdx].timeSec,
-          price: lowPrice,
+          timeKey: bars[lowIdx].timeKey,
+          price: bars[lowIdx].low,
           kind: 'TROUGH',
         });
         trend = 1;
@@ -77,7 +105,8 @@ function runZigZag(
         pivots.push({
           index: highIdx,
           timeSec: bars[highIdx].timeSec,
-          price: highPrice,
+          timeKey: bars[highIdx].timeKey,
+          price: bars[highIdx].high,
           kind: 'PEAK',
         });
         trend = -1;
@@ -92,7 +121,8 @@ function runZigZag(
         pivots.push({
           index: highIdx,
           timeSec: bars[highIdx].timeSec,
-          price: highPrice,
+          timeKey: bars[highIdx].timeKey,
+          price: bars[highIdx].high,
           kind: 'PEAK',
         });
         trend = -1;
@@ -107,7 +137,8 @@ function runZigZag(
         pivots.push({
           index: lowIdx,
           timeSec: bars[lowIdx].timeSec,
-          price: lowPrice,
+          timeKey: bars[lowIdx].timeKey,
+          price: bars[lowIdx].low,
           kind: 'TROUGH',
         });
         trend = 1;
@@ -123,7 +154,8 @@ function runZigZag(
       pivots.push({
         index: highIdx,
         timeSec: bars[highIdx].timeSec,
-        price: highPrice,
+        timeKey: bars[highIdx].timeKey,
+        price: bars[highIdx].high,
         kind: 'PEAK',
       });
     }
@@ -133,7 +165,8 @@ function runZigZag(
       pivots.push({
         index: lowIdx,
         timeSec: bars[lowIdx].timeSec,
-        price: lowPrice,
+        timeKey: bars[lowIdx].timeKey,
+        price: bars[lowIdx].low,
         kind: 'TROUGH',
       });
     }
@@ -146,7 +179,7 @@ function findHighestBarBetween(
   bars: CandleBar[],
   startIdx: number,
   endIdx: number
-): { index: number; price: number; timeSec: number } {
+): { index: number; price: number; timeSec: number; timeKey: string } {
   let bestIdx = startIdx;
   let bestPrice = bars[startIdx].high;
   for (let i = startIdx + 1; i <= endIdx; i++) {
@@ -155,14 +188,19 @@ function findHighestBarBetween(
       bestIdx = i;
     }
   }
-  return { index: bestIdx, price: bestPrice, timeSec: bars[bestIdx].timeSec };
+  return {
+    index: bestIdx,
+    price: bars[bestIdx].high,
+    timeSec: bars[bestIdx].timeSec,
+    timeKey: bars[bestIdx].timeKey,
+  };
 }
 
 function findLowestBarBetween(
   bars: CandleBar[],
   startIdx: number,
   endIdx: number
-): { index: number; price: number; timeSec: number } {
+): { index: number; price: number; timeSec: number; timeKey: string } {
   let bestIdx = startIdx;
   let bestPrice = bars[startIdx].low;
   for (let i = startIdx + 1; i <= endIdx; i++) {
@@ -171,14 +209,19 @@ function findLowestBarBetween(
       bestIdx = i;
     }
   }
-  return { index: bestIdx, price: bestPrice, timeSec: bars[bestIdx].timeSec };
+  return {
+    index: bestIdx,
+    price: bars[bestIdx].low,
+    timeSec: bars[bestIdx].timeSec,
+    timeKey: bars[bestIdx].timeKey,
+  };
 }
 
 function measureWindowStats(
   bars: CandleBar[],
   fromIdx: number,
   toIdx: number
-): { span: number; avgRange: number } {
+): { span: number; avgRange: number; minLow: number; maxHigh: number } {
   let maxH = -Infinity;
   let minL = Infinity;
   let rangeSum = 0;
@@ -193,6 +236,8 @@ function measureWindowStats(
   return {
     span: Math.max(0, maxH - minL),
     avgRange: count > 0 ? rangeSum / count : 0,
+    minLow: Number.isFinite(minL) ? minL : 0,
+    maxHigh: Number.isFinite(maxH) ? maxH : 0,
   };
 }
 
@@ -273,7 +318,6 @@ function evaluateWFromPivots(
       continue;
     }
 
-    // Bottom symmetry: equal double bottom or slight higher-low W
     const avgBtm = Math.max((exactBtm1.price + exactBtm2.price) * 0.5, 1e-6);
     const btmDiffPct = Math.abs(exactBtm2.price - exactBtm1.price) / avgBtm;
     const isHigherLow =
@@ -282,7 +326,6 @@ function evaluateWFromPivots(
 
     if (btmDiffPct > 0.025 && !isHigherLow) continue;
 
-    // 1. Full 5-point structure: locate Left High strictly in the recent swing before Btm 1 (without crossing gaps)
     const rawLeftStart = Math.max(leftLookbackFloor, exactBtm1.index - 16);
     const leftSearchStart = findNoGapLeftBound(
       bars,
@@ -292,7 +335,7 @@ function evaluateWFromPivots(
     );
     if (exactBtm1.index <= leftSearchStart) continue;
 
-    let leftHigh: { index: number; price: number; timeSec: number };
+    let leftHigh: { index: number; price: number; timeSec: number; timeKey: string };
     if (
       i >= 3 &&
       pivots[i - 3].kind === 'PEAK' &&
@@ -312,12 +355,10 @@ function evaluateWFromPivots(
     const leftDrop = leftHigh.price - exactBtm1.price;
     if (leftDrop < neckRise * 0.6) continue;
 
-    // Reject invalidated pattern if price later broke below bottoms
     const minValidBottom = Math.min(exactBtm1.price, exactBtm2.price);
     const currentClose = bars[winEnd].close;
     if (currentClose < minValidBottom * 0.995) continue;
 
-    // 2. Stop at the exact first candle that crosses the neckline level
     let breakoutBarIdx = -1;
     for (let k = exactBtm2.index + 1; k <= winEnd; k++) {
       if (bars[k].high >= exactNeck.price || bars[k].close >= exactNeck.price) {
@@ -331,22 +372,22 @@ function evaluateWFromPivots(
     let endPt: PatternSwingPoint | null = null;
 
     if (breakoutBarIdx > exactBtm2.index) {
-      // 3. Fresh breakout proximity filter: within last 5 candles & within 2% of neckline
       const barsSinceBreakout = winEnd - breakoutBarIdx;
       if (barsSinceBreakout > MAX_BREAKOUT_BARS_AGO) continue;
       if (distToNeckPct > MAX_NECKLINE_PROXIMITY_PCT) continue;
       if (currentClose < exactNeck.price * 0.985) continue;
 
+      const bBar = bars[breakoutBarIdx];
       confirmed = true;
       endPt = {
         index: breakoutBarIdx,
-        timeSec: bars[breakoutBarIdx].timeSec,
-        price: exactNeck.price,
+        timeSec: bBar.timeSec,
+        timeKey: bBar.timeKey,
+        price: clamp(exactNeck.price, bBar.low, bBar.high),
         role: 'BREAKOUT',
         label: 'Breakout',
       };
     } else if (exactBtm2.index < winEnd) {
-      // Pending breakout: current price must be recovering upward and within 2% below neckline
       if (winEnd - exactBtm2.index > 16) continue;
       if (currentClose <= exactBtm2.price) continue;
       const gapBelowNeckPct = (exactNeck.price - currentClose) / exactNeck.price;
@@ -354,10 +395,12 @@ function evaluateWFromPivots(
         continue;
       }
 
+      const endBar = bars[winEnd];
       endPt = {
         index: winEnd,
-        timeSec: bars[winEnd].timeSec,
-        price: currentClose,
+        timeSec: endBar.timeSec,
+        timeKey: endBar.timeKey,
+        price: clamp(currentClose, endBar.low, endBar.high),
         role: 'BREAKOUT',
         label: 'Breakout?',
       };
@@ -370,6 +413,7 @@ function evaluateWFromPivots(
       {
         index: leftHigh.index,
         timeSec: leftHigh.timeSec,
+        timeKey: leftHigh.timeKey,
         price: leftHigh.price,
         role: 'PEAK',
         label: 'Left High',
@@ -377,6 +421,7 @@ function evaluateWFromPivots(
       {
         index: exactBtm1.index,
         timeSec: exactBtm1.timeSec,
+        timeKey: exactBtm1.timeKey,
         price: exactBtm1.price,
         role: 'TROUGH',
         label: 'Btm 1',
@@ -384,6 +429,7 @@ function evaluateWFromPivots(
       {
         index: exactNeck.index,
         timeSec: exactNeck.timeSec,
+        timeKey: exactNeck.timeKey,
         price: exactNeck.price,
         role: 'NECK',
         label: 'Neckline',
@@ -391,6 +437,7 @@ function evaluateWFromPivots(
       {
         index: exactBtm2.index,
         timeSec: exactBtm2.timeSec,
+        timeKey: exactBtm2.timeKey,
         price: exactBtm2.price,
         role: 'TROUGH',
         label: 'Btm 2',
@@ -467,7 +514,6 @@ function evaluateMFromPivots(
       continue;
     }
 
-    // Top symmetry: equal double top or slight lower-high M
     const avgTop = Math.max((exactTop1.price + exactTop2.price) * 0.5, 1e-6);
     const topDiffPct = Math.abs(exactTop2.price - exactTop1.price) / avgTop;
     const isLowerHigh =
@@ -476,7 +522,6 @@ function evaluateMFromPivots(
 
     if (topDiffPct > 0.025 && !isLowerHigh) continue;
 
-    // 1. Full 5-point structure: locate Left Low strictly in the recent swing before Top 1 (without crossing gaps)
     const rawLeftStart = Math.max(leftLookbackFloor, exactTop1.index - 16);
     const leftSearchStart = findNoGapLeftBound(
       bars,
@@ -486,7 +531,7 @@ function evaluateMFromPivots(
     );
     if (exactTop1.index <= leftSearchStart) continue;
 
-    let leftLow: { index: number; price: number; timeSec: number };
+    let leftLow: { index: number; price: number; timeSec: number; timeKey: string };
     if (
       i >= 3 &&
       pivots[i - 3].kind === 'TROUGH' &&
@@ -510,7 +555,6 @@ function evaluateMFromPivots(
     const currentClose = bars[winEnd].close;
     if (currentClose > maxValidTop * 1.005) continue;
 
-    // 2. Stop at the exact first candle that crosses below the neckline level
     let breakdownBarIdx = -1;
     for (let k = exactTop2.index + 1; k <= winEnd; k++) {
       if (bars[k].low <= exactNeck.price || bars[k].close <= exactNeck.price) {
@@ -524,22 +568,22 @@ function evaluateMFromPivots(
     let endPt: PatternSwingPoint | null = null;
 
     if (breakdownBarIdx > exactTop2.index) {
-      // 3. Fresh breakdown proximity filter: within last 5 candles & within 2% of neckline
       const barsSinceBreak = winEnd - breakdownBarIdx;
       if (barsSinceBreak > MAX_BREAKOUT_BARS_AGO) continue;
       if (distToNeckPct > MAX_NECKLINE_PROXIMITY_PCT) continue;
       if (currentClose > exactNeck.price * 1.015) continue;
 
+      const bBar = bars[breakdownBarIdx];
       confirmed = true;
       endPt = {
         index: breakdownBarIdx,
-        timeSec: bars[breakdownBarIdx].timeSec,
-        price: exactNeck.price,
+        timeSec: bBar.timeSec,
+        timeKey: bBar.timeKey,
+        price: clamp(exactNeck.price, bBar.low, bBar.high),
         role: 'BREAKOUT',
         label: 'Breakdown',
       };
     } else if (exactTop2.index < winEnd) {
-      // Pending breakdown: current price moving downward within 2% above neckline
       if (winEnd - exactTop2.index > 16) continue;
       if (currentClose >= exactTop2.price) continue;
       const gapAboveNeckPct = (currentClose - exactNeck.price) / exactNeck.price;
@@ -547,10 +591,12 @@ function evaluateMFromPivots(
         continue;
       }
 
+      const endBar = bars[winEnd];
       endPt = {
         index: winEnd,
-        timeSec: bars[winEnd].timeSec,
-        price: currentClose,
+        timeSec: endBar.timeSec,
+        timeKey: endBar.timeKey,
+        price: clamp(currentClose, endBar.low, endBar.high),
         role: 'BREAKOUT',
         label: 'Breakdown?',
       };
@@ -563,6 +609,7 @@ function evaluateMFromPivots(
       {
         index: leftLow.index,
         timeSec: leftLow.timeSec,
+        timeKey: leftLow.timeKey,
         price: leftLow.price,
         role: 'TROUGH',
         label: 'Left Low',
@@ -570,6 +617,7 @@ function evaluateMFromPivots(
       {
         index: exactTop1.index,
         timeSec: exactTop1.timeSec,
+        timeKey: exactTop1.timeKey,
         price: exactTop1.price,
         role: 'PEAK',
         label: 'Top 1',
@@ -577,6 +625,7 @@ function evaluateMFromPivots(
       {
         index: exactNeck.index,
         timeSec: exactNeck.timeSec,
+        timeKey: exactNeck.timeKey,
         price: exactNeck.price,
         role: 'NECK',
         label: 'Neckline',
@@ -584,6 +633,7 @@ function evaluateMFromPivots(
       {
         index: exactTop2.index,
         timeSec: exactTop2.timeSec,
+        timeKey: exactTop2.timeKey,
         price: exactTop2.price,
         role: 'PEAK',
         label: 'Top 2',
@@ -613,27 +663,86 @@ function evaluateMFromPivots(
   return null;
 }
 
+function resolveWindowBounds(
+  bars: CandleBar[],
+  visibleRange?: { from: number; to: number } | null
+): { visStart: number; winEnd: number } | null {
+  if (!Array.isArray(bars) || bars.length < 6) return null;
+  const maxIdx = bars.length - 1;
+  let winEnd = maxIdx;
+  let visStart = Math.max(0, maxIdx - 69);
+
+  if (
+    visibleRange &&
+    Number.isFinite(visibleRange.from) &&
+    Number.isFinite(visibleRange.to)
+  ) {
+    winEnd = clamp(Math.ceil(visibleRange.to), 0, maxIdx);
+    const rawFrom = clamp(Math.floor(visibleRange.from), 0, winEnd);
+    if (winEnd - rawFrom >= 8) {
+      visStart = Math.max(rawFrom, winEnd - 69);
+    } else {
+      visStart = Math.max(0, winEnd - Math.min(49, winEnd));
+    }
+  }
+
+  if (winEnd - visStart < 5) {
+    visStart = Math.max(0, winEnd - Math.min(18, winEnd));
+  }
+  if (winEnd - visStart < 5) return null;
+  return { visStart, winEnd };
+}
+
+function collectAdaptivePivots(
+  bars: CandleBar[],
+  startIdx: number,
+  endIdx: number,
+  minPivots = 3
+): { pivots: RawPivot[]; span: number; avgRange: number; minLow: number; maxHigh: number } {
+  const stats = measureWindowStats(bars, startIdx, endIdx);
+  if (stats.span <= 0) {
+    return { pivots: [], ...stats };
+  }
+
+  const ratios = [0.16, 0.115, 0.075, 0.045];
+  let bestPivots: RawPivot[] = [];
+  for (const r of ratios) {
+    const revAbs = Math.max(stats.span * r, stats.avgRange * (r * 9));
+    const p = runZigZag(bars, startIdx, endIdx, revAbs);
+    if (p.length > bestPivots.length) {
+      bestPivots = p;
+    }
+    if (p.length >= minPivots) {
+      return { pivots: p, ...stats };
+    }
+  }
+
+  return { pivots: bestPivots, ...stats };
+}
+
 function buildRecentSwingPointsOnly(
   bars: CandleBar[],
+  visStart: number,
   winEnd: number
 ): DetectedChartPattern | null {
-  // Only draw clear recent swing highs/lows in the last ~40 bars, WITHOUT any horizontal breakout line
-  const recentStart = Math.max(0, winEnd - 39);
-  const { span, avgRange } = measureWindowStats(bars, recentStart, winEnd);
-  if (span <= 0 || winEnd - recentStart < 10) return null;
+  const recentStart = Math.max(visStart, winEnd - 44);
+  if (winEnd - recentStart < 5) return null;
 
-  const revAbs = Math.max(span * 0.16, avgRange * 1.45);
-  const pivots = runZigZag(bars, recentStart, winEnd, revAbs);
-  if (pivots.length < 3) return null;
+  const { pivots } = collectAdaptivePivots(bars, recentStart, winEnd, 3);
+  if (pivots.length < 2) return null;
 
-  const recentPivots = pivots.slice(-5);
-  const points: PatternSwingPoint[] = recentPivots.map((p) => ({
-    index: p.index,
-    timeSec: p.timeSec,
-    price: p.price,
-    role: p.kind,
-    label: p.kind === 'PEAK' ? 'H' : 'L',
-  }));
+  const recentPivots = pivots.slice(-6);
+  const points: PatternSwingPoint[] = recentPivots.map((p) => {
+    const exactBar = bars[p.index];
+    return {
+      index: p.index,
+      timeSec: exactBar.timeSec,
+      timeKey: exactBar.timeKey,
+      price: p.kind === 'PEAK' ? exactBar.high : exactBar.low,
+      role: p.kind,
+      label: p.kind === 'PEAK' ? 'H' : 'L',
+    };
+  });
 
   return {
     kind: 'RECENT_SWINGS',
@@ -648,34 +757,13 @@ export function detectChartSwingPattern(
   bars: CandleBar[],
   visibleRange?: { from: number; to: number } | null
 ): DetectedChartPattern | null {
-  if (!Array.isArray(bars) || bars.length < 12) return null;
+  const bounds = resolveWindowBounds(bars, visibleRange);
+  if (!bounds) return null;
+  const { visStart, winEnd } = bounds;
 
-  const maxIdx = bars.length - 1;
-  let winEnd = maxIdx;
-  let visStart = Math.max(0, maxIdx - 69);
-
-  if (
-    visibleRange &&
-    Number.isFinite(visibleRange.from) &&
-    Number.isFinite(visibleRange.to)
-  ) {
-    winEnd = clamp(Math.ceil(visibleRange.to), 0, maxIdx);
-    const rawFrom = clamp(Math.floor(visibleRange.from), 0, winEnd);
-    if (winEnd - rawFrom >= 18) {
-      visStart = Math.max(rawFrom, winEnd - 69);
-    } else {
-      visStart = Math.max(0, winEnd - 49);
-    }
-  }
-
-  if (winEnd - visStart < 10) return null;
-
-  const subWindows = [
-    Math.max(visStart, winEnd - 34),
-    visStart,
-  ];
+  const subWindows = [Math.max(visStart, winEnd - 34), visStart];
   const uniqueStarts = Array.from(new Set(subWindows)).filter(
-    (s) => winEnd - s >= 10
+    (s) => winEnd - s >= 6
   );
 
   const candidates: PatternCandidate[] = [];
@@ -729,5 +817,204 @@ export function detectChartSwingPattern(
     return candidates[0].pattern;
   }
 
-  return buildRecentSwingPointsOnly(bars, winEnd);
+  return buildRecentSwingPointsOnly(bars, visStart, winEnd);
 }
+
+function refineSwingTrendPair(
+  bars: CandleBar[],
+  pA: RawPivot,
+  pB: RawPivot,
+  side: 'HIGH' | 'LOW',
+  avgRange: number
+): { a: RawPivot; b: RawPivot } {
+  let a = pA;
+  let b = pB;
+  const tol = Math.max(avgRange * 0.35, b.price * 0.0025);
+
+  // Adjust anchors up to 2 passes so intermediate candle extremes do not breach the segment
+  for (let pass = 0; pass < 2; pass++) {
+    const span = b.index - a.index;
+    if (span < 2) break;
+    const slope = (b.price - a.price) / span;
+    let worstIdx = -1;
+    let worstExcess = tol;
+
+    for (let k = a.index + 1; k < b.index; k++) {
+      const lineVal = a.price + slope * (k - a.index);
+      const excess =
+        side === 'HIGH' ? bars[k].high - lineVal : lineVal - bars[k].low;
+      if (excess > worstExcess) {
+        worstExcess = excess;
+        worstIdx = k;
+      }
+    }
+
+    if (worstIdx < 0) break;
+    const bar = bars[worstIdx];
+    const snapped: RawPivot = {
+      index: worstIdx,
+      timeSec: bar.timeSec,
+      timeKey: bar.timeKey,
+      price: side === 'HIGH' ? bar.high : bar.low,
+      kind: side === 'HIGH' ? 'PEAK' : 'TROUGH',
+    };
+
+    if (worstIdx - a.index >= b.index - worstIdx && worstIdx - a.index >= 2) {
+      b = snapped;
+    } else if (b.index - worstIdx >= 2) {
+      a = snapped;
+    } else {
+      break;
+    }
+  }
+
+  return { a, b };
+}
+
+function buildClampedAutoTrendSegment(
+  bars: CandleBar[],
+  pivotsOfKind: RawPivot[],
+  side: 'HIGH' | 'LOW',
+  winEnd: number,
+  winMinLow: number,
+  winMaxHigh: number,
+  span: number,
+  avgRange: number
+): AutoTrendlineSegment | null {
+  if (pivotsOfKind.length < 2) return null;
+
+  // Pick the most recent pair separated by at least 3 bars
+  const pB = pivotsOfKind[pivotsOfKind.length - 1];
+  let pA = pivotsOfKind[pivotsOfKind.length - 2];
+  for (let i = pivotsOfKind.length - 2; i >= 0; i--) {
+    if (pB.index - pivotsOfKind[i].index >= 3) {
+      pA = pivotsOfKind[i];
+      break;
+    }
+  }
+  if (pB.index - pA.index < 2) return null;
+
+  const { a, b } = refineSwingTrendPair(bars, pA, pB, side, avgRange);
+  const anchorSpan = b.index - a.index;
+  if (anchorSpan < 2) return null;
+
+  const startBar = bars[a.index];
+  const secondBar = bars[b.index];
+  const startPrice = side === 'HIGH' ? startBar.high : startBar.low;
+  const secondPrice = side === 'HIGH' ? secondBar.high : secondBar.low;
+  const slopePerBar = (secondPrice - startPrice) / anchorSpan;
+
+  // Optionally extend up to recent bars only while staying tight to actual price action
+  const maxExtend = Math.min(
+    winEnd,
+    b.index + Math.max(2, Math.round(anchorSpan * 0.5))
+  );
+  const priceFloor = winMinLow - Math.max(avgRange * 0.5, span * 0.04);
+  const priceCeil = winMaxHigh + Math.max(avgRange * 0.5, span * 0.04);
+  const maxDistFromCandle = Math.max(span * 0.35, avgRange * 3.5);
+
+  let endIndex = b.index;
+  let endPrice = secondPrice;
+
+  for (let k = b.index + 1; k <= maxExtend; k++) {
+    const proj = startPrice + slopePerBar * (k - a.index);
+    if (proj < priceFloor || proj > priceCeil) break;
+    const bar = bars[k];
+    const refPrice = side === 'HIGH' ? bar.high : bar.low;
+    if (Math.abs(proj - refPrice) > maxDistFromCandle) break;
+    // Stop cleanly if price decisively closed across the trendline
+    if (side === 'HIGH' && bar.close > proj + avgRange * 0.9) break;
+    if (side === 'LOW' && bar.close < proj - avgRange * 0.9) break;
+    endIndex = k;
+    endPrice = proj;
+  }
+
+  const endBar = bars[endIndex];
+  return {
+    kind: side === 'HIGH' ? 'RESISTANCE' : 'SUPPORT',
+    start: {
+      index: a.index,
+      timeSec: startBar.timeSec,
+      timeKey: startBar.timeKey,
+      price: startPrice,
+      kind: side,
+    },
+    anchor2: {
+      index: b.index,
+      timeSec: secondBar.timeSec,
+      timeKey: secondBar.timeKey,
+      price: secondPrice,
+      kind: side,
+    },
+    endIndex,
+    endTimeSec: endBar.timeSec,
+    endTimeKey: endBar.timeKey,
+    endPrice,
+    slopePerBar,
+    };
+}
+
+export function detectAutoTrendChannel(
+  bars: CandleBar[],
+  visibleRange?: { from: number; to: number } | null
+): AutoTrendChannel | null {
+  const bounds = resolveWindowBounds(bars, visibleRange);
+  if (!bounds) return null;
+  const { visStart, winEnd } = bounds;
+  const scanStart = Math.max(visStart, winEnd - 59);
+  if (winEnd - scanStart < 5) return null;
+
+  const { pivots, span, avgRange, minLow, maxHigh } = collectAdaptivePivots(
+    bars,
+    scanStart,
+    winEnd,
+    4
+  );
+  if (pivots.length < 3 || span <= 0) return null;
+
+  const peaks = pivots.filter((p) => p.kind === 'PEAK');
+  const troughs = pivots.filter((p) => p.kind === 'TROUGH');
+
+  const resistance = buildClampedAutoTrendSegment(
+    bars,
+    peaks,
+    'HIGH',
+    winEnd,
+    minLow,
+    maxHigh,
+    span,
+    avgRange
+  );
+  const support = buildClampedAutoTrendSegment(
+    bars,
+    troughs,
+    'LOW',
+    winEnd,
+    minLow,
+    maxHigh,
+    span,
+    avgRange
+  );
+
+  if (!resistance && !support) return null;
+
+  const slopes: number[] = [];
+  if (resistance) slopes.push(resistance.slopePerBar);
+  if (support) slopes.push(support.slopePerBar);
+  const avgSlope = slopes.reduce((acc, s) => acc + s, 0) / slopes.length;
+  const refPrice = Math.max(bars[winEnd].close, 1);
+  const slopePctPerBar = avgSlope / refPrice;
+  const direction =
+    slopePctPerBar > 0.0012
+      ? 'UP'
+      : slopePctPerBar < -0.0012
+      ? 'DOWN'
+      : 'SIDEWAYS';
+
+  return {
+    resistance,
+    support,
+    direction,
+  };
+}
+
