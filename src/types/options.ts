@@ -10,6 +10,7 @@ export type LiveConnectionStatus =
   | 'ERROR';
 
 export type NavTabKey =
+  | 'HOME'
   | 'OPTION_CHAIN'
   | 'TRADE'
   | 'ANALYSE'

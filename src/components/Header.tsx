@@ -19,6 +19,7 @@ import {
   LineChart,
   Link2,
   Loader2,
+  LogIn,
   LogOut,
   PlayCircle,
   ShieldCheck,
@@ -28,6 +29,8 @@ import {
   TrendingUp,
   Unplug,
   UserCheck,
+  UserPlus,
+  Users,
   Volume2,
   VolumeX,
   Wand2,
@@ -38,6 +41,7 @@ import {
   TradeSubTool,
   UserProfile,
 } from '../types/options';
+import { RegisteredAccountPublic } from '../utils/authAccounts';
 import { computeUserInitials } from '../utils/backendConfig';
 import { getLotSize } from '../utils/strategyMath';
 
@@ -63,6 +67,11 @@ interface HeaderProps {
   onConnectUpstox: () => void;
   onDisconnectUpstox: () => void;
   userProfile: UserProfile | null;
+  authAccount: RegisteredAccountPublic | null;
+  registeredAccountsCount: number;
+  onOpenLogin: () => void;
+  onOpenSignUp: () => void;
+  onOpenAccountsList: () => void;
   onLogout: () => void;
 }
 
@@ -244,24 +253,36 @@ export const Header: React.FC<HeaderProps> = ({
   onConnectUpstox,
   onDisconnectUpstox,
   userProfile,
+  authAccount,
+  registeredAccountsCount,
+  onOpenLogin,
+  onOpenSignUp,
+  onOpenAccountsList,
   onLogout,
 }) => {
   const [profileOpen, setProfileOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<'TRADE' | 'ANALYSE' | null>(null);
 
-  const hasActiveSession = Boolean(userProfile) || upstoxConnected;
+  const hasActiveSession =
+    Boolean(authAccount) || Boolean(userProfile) || upstoxConnected;
   const displayName =
-    userProfile?.name?.trim() || (upstoxConnected ? 'Upstox Trader' : 'Trader');
-  const displayInitials =
-    userProfile?.initials?.trim() ||
-    computeUserInitials(displayName, upstoxConnected ? 'UP' : 'TR');
-  const profileSubtitle =
-    userProfile?.email ||
-    (userProfile?.userId
-      ? `Upstox ID: ${userProfile.userId}`
-      : upstoxConnected
-      ? 'Upstox Live Profile'
-      : 'Guest Session · Free Preview');
+    authAccount?.name?.trim() ||
+    userProfile?.name?.trim() ||
+    (upstoxConnected ? 'Upstox Trader' : 'Trader');
+  const displayInitials = authAccount
+    ? computeUserInitials(authAccount.name, 'TR')
+    : userProfile?.initials?.trim() ||
+      computeUserInitials(displayName, upstoxConnected ? 'UP' : 'TR');
+  const profileSubtitle = authAccount
+    ? `${authAccount.contact}${
+        authAccount.upstoxClientId ? ` · ID: ${authAccount.upstoxClientId}` : ''
+      }`
+    : userProfile?.email ||
+      (userProfile?.userId
+        ? `Upstox ID: ${userProfile.userId}`
+        : upstoxConnected
+        ? 'Upstox Live Profile'
+        : 'Guest Session · Free Preview');
 
   const tradeMenuRef = useRef<HTMLDivElement | null>(null);
   const analyseMenuRef = useRef<HTMLDivElement | null>(null);
@@ -351,11 +372,11 @@ export const Header: React.FC<HeaderProps> = ({
         onClick={() => handlePickTradeTool(item.key)}
         className={`group flex w-full items-start gap-3 rounded-lg border p-3 text-left transition-all ${
           isSelected
-            ? 'border-blue-600 bg-blue-50/50 ring-1 ring-blue-600/20'
-            : 'border-transparent hover:border-blue-500 hover:bg-blue-50/35'
+            ? 'border-blue-500/60 bg-blue-600/15 ring-1 ring-blue-500/20'
+            : 'border-transparent hover:border-slate-700 hover:bg-[#162033]'
         }`}
       >
-        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 group-hover:border-blue-200 group-hover:bg-white">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#090D16] group-hover:border-blue-500/50">
           {item.icon}
         </span>
 
@@ -363,23 +384,23 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={`text-[13px] font-semibold ${
-                isSelected ? 'text-blue-700' : 'text-slate-900 group-hover:text-blue-700'
+                isSelected ? 'text-blue-400' : 'text-slate-100 group-hover:text-blue-400'
               }`}
             >
               {item.title}
             </span>
             {item.badge?.variant === 'popular' && (
-              <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-bold tracking-wide text-white">
+              <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white">
                 {item.badge.text}
               </span>
             )}
             {item.badge?.variant === 'new' && (
-              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800">
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
                 {item.badge.text}
               </span>
             )}
           </div>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
             {item.description}
           </p>
         </div>
@@ -399,22 +420,22 @@ export const Header: React.FC<HeaderProps> = ({
         onClick={() => handlePickAnalyseTool(item.key)}
         className={`group flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-all ${
           isSelected
-            ? 'border-blue-600 bg-blue-50/50 ring-1 ring-blue-600/20'
-            : 'border-transparent hover:border-blue-500 hover:bg-blue-50/35'
+            ? 'border-blue-500/60 bg-blue-600/15 ring-1 ring-blue-500/20'
+            : 'border-transparent hover:border-slate-700 hover:bg-[#162033]'
         }`}
       >
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 group-hover:border-blue-200 group-hover:bg-white">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-700 bg-[#090D16] group-hover:border-blue-500/50">
           {item.icon}
         </span>
         <span
           className={`text-[13px] font-medium ${
-            isSelected ? 'font-semibold text-blue-700' : 'text-slate-800 group-hover:text-blue-700'
+            isSelected ? 'font-semibold text-blue-400' : 'text-slate-200 group-hover:text-blue-400'
           }`}
         >
           {item.title}
         </span>
         {item.badge && (
-          <span className="ml-auto shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+          <span className="ml-auto shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
             {item.badge}
           </span>
         )}
@@ -429,6 +450,7 @@ export const Header: React.FC<HeaderProps> = ({
     count?: number;
     dropdown?: 'TRADE' | 'ANALYSE';
   }[] = [
+    { key: 'HOME', label: 'Screeners' },
     { key: 'OPTION_CHAIN', label: 'Option Chain' },
     { key: 'TRADE', label: 'Trade', dropdown: 'TRADE' },
     {
@@ -447,7 +469,7 @@ export const Header: React.FC<HeaderProps> = ({
   ];
 
   return (
-    <header className="relative z-50 w-full border-b border-slate-200 bg-white">
+    <header className="relative z-50 w-full border-b border-slate-800 bg-[#0B111C] text-slate-100">
       <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-6 px-4 py-2.5 sm:px-6">
         {/* Left: Custom Orange Geometric Bull + Rising Candlestick Curve SVG + OPTION CHALISA */}
         <div className="flex items-center gap-8">
@@ -456,7 +478,7 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={(e) => {
               e.preventDefault();
               setOpenMenu(null);
-              onChangeTab('OPTION_CHAIN');
+              onChangeTab('HOME');
             }}
             className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
           >
@@ -472,7 +494,7 @@ export const Header: React.FC<HeaderProps> = ({
               {/* Geometric Bull Silhouette in Vibrant Orange */}
               <path
                 d="M6 12.5L9.5 7.5L13.5 10.5H20.5L24.5 7.5L28 12.5L24.5 16.5L22.5 22.5H13.5L11.5 16.5L6 12.5Z"
-                fill="#FFF7ED"
+                fill="#1E1B18"
                 stroke="#F97316"
                 strokeWidth="2"
                 strokeLinejoin="round"
@@ -534,10 +556,10 @@ export const Header: React.FC<HeaderProps> = ({
                       aria-expanded={isOpen}
                       aria-haspopup="true"
                       onClick={() => setOpenMenu(isOpen ? null : 'TRADE')}
-                      className={`relative inline-flex items-center gap-1 py-2 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                      className={`relative inline-flex items-center gap-1 py-2 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                         isActive || isOpen
-                          ? 'text-blue-600 font-semibold'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'text-blue-400 font-semibold'
+                          : 'text-slate-300 hover:text-white'
                       }`}
                     >
                       <span>{tab.label}</span>
@@ -549,7 +571,7 @@ export const Header: React.FC<HeaderProps> = ({
                       {isActive && (
                         <span
                           aria-hidden="true"
-                          className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-blue-600"
+                          className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-blue-500"
                         />
                       )}
                     </button>
@@ -562,8 +584,8 @@ export const Header: React.FC<HeaderProps> = ({
                         onMouseLeave={handleScheduleClose}
                         className="absolute -left-24 top-full z-50 w-[900px] max-w-[calc(100vw-2rem)] pt-2"
                       >
-                        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
-                          <div className="grid grid-cols-1 gap-5 md:grid-cols-3 md:divide-x md:divide-slate-100">
+                        <div className="rounded-xl border border-slate-700 bg-[#0F1623] p-5 shadow-2xl">
+                          <div className="grid grid-cols-1 gap-5 md:grid-cols-3 md:divide-x md:divide-slate-800">
                             <div className="space-y-1.5">
                               <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                                 Core Trading Tools
@@ -586,16 +608,16 @@ export const Header: React.FC<HeaderProps> = ({
                             </div>
                           </div>
 
-                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-[11px] text-slate-500">
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-[11px] text-slate-400">
                             <span className="inline-flex items-center gap-1.5">
-                              <BookOpen className="h-3.5 w-3.5 text-blue-600" />
+                              <BookOpen className="h-3.5 w-3.5 text-blue-400" />
                               <span>
                                 All tools sync live with your active{' '}
-                                <strong className="text-slate-800">{symbol}</strong>{' '}
+                                <strong className="text-slate-100">{symbol}</strong>{' '}
                                 option chain (1 Lot = {getLotSize(symbol)} Qty).
                               </span>
                             </span>
-                            <span className="font-mono text-[10px] text-slate-400">
+                            <span className="font-mono text-[10px] text-slate-500">
                               Press Esc to close
                             </span>
                           </div>
@@ -621,15 +643,15 @@ export const Header: React.FC<HeaderProps> = ({
                       aria-expanded={isOpen}
                       aria-haspopup="true"
                       onClick={() => setOpenMenu(isOpen ? null : 'ANALYSE')}
-                      className={`relative inline-flex items-center gap-1 py-2 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                      className={`relative inline-flex items-center gap-1 py-2 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                         isActive || isOpen
-                          ? 'text-blue-600 font-semibold'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'text-blue-400 font-semibold'
+                          : 'text-slate-300 hover:text-white'
                       }`}
                     >
                       <span>{tab.label}</span>
                       {tab.count !== undefined && (
-                        <span className="font-mono text-[11px] font-semibold text-blue-600">
+                        <span className="font-mono text-[11px] font-semibold text-blue-400">
                           ({tab.count})
                         </span>
                       )}
@@ -641,7 +663,7 @@ export const Header: React.FC<HeaderProps> = ({
                       {isActive && (
                         <span
                           aria-hidden="true"
-                          className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-blue-600"
+                          className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-blue-500"
                         />
                       )}
                     </button>
@@ -654,8 +676,8 @@ export const Header: React.FC<HeaderProps> = ({
                         onMouseLeave={handleScheduleClose}
                         className="absolute -left-28 top-full z-50 w-[860px] max-w-[calc(100vw-2rem)] pt-2"
                       >
-                        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
-                          <div className="grid grid-cols-1 gap-5 md:grid-cols-3 md:divide-x md:divide-slate-100">
+                        <div className="rounded-xl border border-slate-700 bg-[#0F1623] p-5 shadow-2xl">
+                          <div className="grid grid-cols-1 gap-5 md:grid-cols-3 md:divide-x md:divide-slate-800">
                             {/* Column 1: Tools to predict direction */}
                             <div className="space-y-1">
                               <div className="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -681,13 +703,13 @@ export const Header: React.FC<HeaderProps> = ({
                             </div>
                           </div>
 
-                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-[11px] text-slate-500">
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-[11px] text-slate-400">
                             <span>
                               Analytics computed on live / simulated{' '}
-                              <strong className="text-slate-800">{symbol}</strong>{' '}
+                              <strong className="text-slate-100">{symbol}</strong>{' '}
                               option chain data.
                             </span>
-                            <span className="font-mono text-[10px] text-slate-400">
+                            <span className="font-mono text-[10px] text-slate-500">
                               Press Esc to close
                             </span>
                           </div>
@@ -706,27 +728,27 @@ export const Header: React.FC<HeaderProps> = ({
                     setOpenMenu(null);
                     onChangeTab(tab.key);
                   }}
-                  className={`relative inline-flex items-center gap-1.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded ${
+                  className={`relative inline-flex items-center gap-1.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded ${
                     isActive
-                      ? 'text-blue-600 font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'text-blue-400 font-semibold'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   <span>{tab.label}</span>
                   {tab.isNew && (
-                    <span className="text-[10px] font-bold uppercase tracking-wide text-orange-600">
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-orange-400">
                       New
                     </span>
                   )}
                   {tab.count !== undefined && (
-                    <span className="font-mono text-[11px] font-semibold text-blue-600">
+                    <span className="font-mono text-[11px] font-semibold text-blue-400">
                       ({tab.count})
                     </span>
                   )}
                   {isActive && (
                     <span
                       aria-hidden="true"
-                      className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-blue-600"
+                      className="absolute inset-x-0 -bottom-[11px] h-[2px] bg-blue-500"
                     />
                   )}
                 </button>
@@ -740,20 +762,41 @@ export const Header: React.FC<HeaderProps> = ({
           ref={profileContainerRef}
           className="relative flex items-center gap-2 shrink-0"
         >
+          {!authAccount && (
+            <div className="hidden md:inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#131C2E] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:text-white whitespace-nowrap shrink-0"
+              >
+                <LogIn className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+                <span>Login</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSignUp}
+                className="inline-flex items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-orange-500 whitespace-nowrap shrink-0"
+              >
+                <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Sign Up</span>
+              </button>
+            </div>
+          )}
+
           {upstoxConnected ? (
-            <div className="inline-flex items-center overflow-hidden rounded-full border border-emerald-200 bg-emerald-50 text-[11px] font-semibold whitespace-nowrap shrink-0">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-emerald-800">
+            <div className="inline-flex items-center overflow-hidden rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-[11px] font-semibold whitespace-nowrap shrink-0">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-emerald-300">
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                  className="h-1.5 w-1.5 rounded-full bg-emerald-400"
                 />
-                <span>Upstox Live Connected</span>
+                <span>Upstox Connected</span>
               </span>
               <button
                 type="button"
                 onClick={onDisconnectUpstox}
                 title="Disconnect Upstox session and return to Free Preview Feed"
-                className="inline-flex items-center gap-1 border-l border-emerald-200 bg-white/80 px-2.5 py-1 text-slate-600 transition-colors hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                className="inline-flex items-center gap-1 border-l border-emerald-500/30 bg-[#090D16]/70 px-2.5 py-1 text-slate-300 transition-colors hover:bg-rose-500/15 hover:text-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
               >
                 <Unplug className="h-3 w-3" aria-hidden="true" />
                 <span>Disconnect</span>
@@ -763,19 +806,15 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="inline-flex items-center gap-1.5 shrink-0">
               <span
                 title="Free delayed NSE candles & scanner previews active — connect Upstox for live tick & option chain"
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 whitespace-nowrap"
+                className="hidden 2xl:inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 whitespace-nowrap"
               >
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-amber-500"
-                />
                 <span>Free Preview Feed</span>
               </span>
               <button
                 type="button"
                 onClick={onConnectUpstox}
                 disabled={isConnectingUpstox}
-                className="inline-flex items-center gap-1.5 rounded-full bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-wait disabled:opacity-70 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-blue-500 disabled:cursor-wait disabled:opacity-70 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
               >
                 {isConnectingUpstox ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -798,12 +837,12 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'OI Alert Sound: ON'
                 : 'OI Alert Sound: OFF'
             }
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
               !isNseMarketOpen
-                ? 'border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200'
+                ? 'border-slate-700 bg-[#131C2E] text-slate-400 hover:bg-[#182236]'
                 : oiSoundEnabled
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                : 'border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                : 'border-slate-700 bg-[#131C2E] text-slate-300 hover:bg-[#182236]'
             }`}
           >
             {oiSoundEnabled && isNseMarketOpen ? (
@@ -811,7 +850,7 @@ export const Header: React.FC<HeaderProps> = ({
             ) : (
               <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span className="hidden sm:inline">
+            <span className="hidden xl:inline">
               {oiSoundEnabled ? 'Sound ON' : 'Sound OFF'}
             </span>
           </button>
@@ -829,23 +868,22 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'Live Feed Inactive — Alerts Paused'
                 : 'Live OI Drop Alerts Active'
             }
-            className={`relative inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+            className={`relative inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
               !isNseMarketOpen || !isLiveFeedActive
-                ? 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                ? 'border-slate-700 bg-[#131C2E] text-slate-300 hover:bg-[#182236]'
                 : oiUnreadCount > 0
-                ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                ? 'border-rose-500/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                : 'border-slate-700 bg-[#131C2E] text-slate-200 hover:bg-[#182236]'
             }`}
           >
             <Bell className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>OI Alerts</span>
+            <span className="hidden sm:inline">OI Alerts</span>
             {!isNseMarketOpen ? (
-              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                <span className="hidden xl:inline">Market Closed — Alerts Paused</span>
-                <span className="xl:hidden">Paused</span>
+              <span className="hidden 2xl:inline rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                Paused
               </span>
             ) : !isLiveFeedActive ? (
-              <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+              <span className="hidden 2xl:inline rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
                 Live Off
               </span>
             ) : null}
@@ -862,72 +900,104 @@ export const Header: React.FC<HeaderProps> = ({
             aria-expanded={profileOpen}
             aria-label={`User profile menu (${displayName})`}
             title={displayName}
-            className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 py-1 pl-1 pr-2.5 transition-colors hover:border-slate-300 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-[#131C2E] py-1 pl-1 pr-2.5 transition-colors hover:border-slate-600 hover:bg-[#182236] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
             <span
-              className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold text-white ${
-                hasActiveSession ? 'bg-blue-600' : 'bg-slate-600'
+              className={`flex h-7 w-7 items-center justify-center rounded-md text-xs font-bold text-white ${
+                hasActiveSession ? 'bg-blue-600' : 'bg-slate-700'
               }`}
             >
               {displayInitials}
             </span>
-            <span className="hidden xl:inline max-w-[115px] truncate text-xs font-semibold text-slate-700">
+            <span className="hidden xl:inline max-w-[115px] truncate text-xs font-semibold text-slate-200">
               {displayName}
             </span>
-            <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
           </button>
 
           {profileOpen && (
-            <div className="absolute right-0 top-11 z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
-              <div className="flex items-center gap-2.5 border-b border-slate-100 pb-2.5">
+            <div className="absolute right-0 top-11 z-50 w-72 rounded-xl border border-slate-700 bg-[#0F1623] p-3 shadow-2xl">
+              <div className="flex items-center gap-2.5 border-b border-slate-800 pb-2.5">
                 <span
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${
-                    hasActiveSession ? 'bg-blue-600' : 'bg-slate-600'
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xs font-bold text-white ${
+                    hasActiveSession ? 'bg-blue-600' : 'bg-slate-700'
                   }`}
                 >
                   {displayInitials}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-xs font-semibold text-slate-900">
+                  <div className="truncate text-xs font-semibold text-slate-100">
                     {displayName}
                   </div>
-                  <div className="truncate text-[11px] text-slate-500">
+                  <div className="truncate text-[11px] text-slate-400">
                     {profileSubtitle}
                   </div>
                 </div>
               </div>
               <div className="mt-2 space-y-1">
+                {!authAccount && (
+                  <div className="grid grid-cols-2 gap-1.5 pb-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        onOpenLogin();
+                      }}
+                      className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-[#131C2E] px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-blue-500 hover:text-white"
+                    >
+                      <LogIn className="h-3.5 w-3.5 text-blue-400" />
+                      <span>Login</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        onOpenSignUp();
+                      }}
+                      className="flex items-center justify-center gap-1.5 rounded-lg bg-orange-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-orange-500"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                      <span>Sign Up</span>
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    onOpenAccountsList();
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-200 hover:bg-[#182236]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Users className="h-3.5 w-3.5 text-blue-400" />
+                    <span>Registered Accounts</span>
+                  </span>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
+                    {registeredAccountsCount}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {
                     setProfileOpen(false);
                     onOpenSettings();
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-200 hover:bg-[#182236]"
                 >
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
                   <span>Feed &amp; WebSocket Settings</span>
                 </button>
-                <div className="flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-emerald-700">
+                <div className="flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-emerald-400">
                   <UserCheck className="h-3.5 w-3.5" />
                   <span>
                     {symbol} Lot Size: {getLotSize(symbol)} Qty
                   </span>
                 </div>
-                <div className="mt-1.5 border-t border-slate-100 pt-1.5">
-                  {hasActiveSession ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileOpen(false);
-                        onLogout();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50"
-                    >
-                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Logout</span>
-                    </button>
-                  ) : (
+                <div className="mt-1.5 border-t border-slate-800 pt-1.5 space-y-1">
+                  {!upstoxConnected && (
                     <button
                       type="button"
                       disabled={isConnectingUpstox}
@@ -935,12 +1005,25 @@ export const Header: React.FC<HeaderProps> = ({
                         setProfileOpen(false);
                         onConnectUpstox();
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-blue-600 transition-colors hover:bg-blue-50 disabled:opacity-60"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-blue-400 transition-colors hover:bg-blue-500/10 disabled:opacity-60"
                     >
                       <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
                         {isConnectingUpstox ? 'Connecting...' : 'Login with Upstox'}
                       </span>
+                    </button>
+                  )}
+                  {hasActiveSession && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        onLogout();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-rose-400 transition-colors hover:bg-rose-500/10"
+                    >
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Logout</span>
                     </button>
                   )}
                 </div>
@@ -951,7 +1034,7 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Mobile / Tablet Compact Nav */}
-      <div className="flex items-center gap-4 overflow-x-auto border-t border-slate-100 px-4 py-1.5 lg:hidden">
+      <div className="flex items-center gap-4 overflow-x-auto border-t border-slate-800 px-4 py-1.5 lg:hidden">
         {navTabs.map((tab) => {
           const isActive = activeTab === tab.key;
           return (
@@ -968,7 +1051,7 @@ export const Header: React.FC<HeaderProps> = ({
                 }
               }}
               className={`py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
-                isActive ? 'text-blue-600 font-semibold' : 'text-slate-600'
+                isActive ? 'text-blue-400 font-semibold' : 'text-slate-400'
               }`}
             >
               {tab.label}

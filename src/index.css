@@ -10,8 +10,8 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #f5f7fa;
-    color: #0f172a;
+    background-color: #090d16;
+    color: #f1f5f9;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
@@ -25,23 +25,23 @@
   }
 }
 
-/* Crisp light-mode scrollbars for dense option chain tables */
+/* Crisp dark-mode scrollbars for dense finance tables & panels */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #f1f5f9;
+  background: #0d131f;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #334155;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #475569;
 }
 
 /* Range input styling for Target Date & IV Shift sliders */
