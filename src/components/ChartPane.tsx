@@ -2219,17 +2219,25 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             const cloneId = `ann-${Date.now()}`;
             const timeShiftSec = 3 * TF_SECONDS[pane.timeframe];
             const cloneAnchor = (
-              pt: { logical: number; price: number; timeSec?: number; timeKey?: string },
+              pt: { logical?: number; price: number; timeSec?: number; timeMs?: number; timeKey?: string },
               priceMult = 1
-            ) => ({
-              logical: pt.logical + 3,
-              price:
-                priceMult === 1
-                  ? pt.price
-                  : Number((pt.price * priceMult).toFixed(2)),
-              timeSec:
-                pt.timeSec !== undefined ? pt.timeSec + timeShiftSec : undefined,
-            });
+            ) => {
+              const baseSec =
+                pt.timeMs !== undefined
+                  ? pt.timeMs / 1000
+                  : pt.timeSec;
+              const nextSec =
+                baseSec !== undefined ? Number((baseSec + timeShiftSec).toFixed(3)) : undefined;
+              return {
+                price:
+                  priceMult === 1
+                    ? pt.price
+                    : Number((pt.price * priceMult).toFixed(2)),
+                timeSec: nextSec,
+                timeMs: nextSec !== undefined ? Math.round(nextSec * 1000) : undefined,
+                logical: pt.logical !== undefined ? pt.logical + 3 : undefined,
+              };
+            };
             let cloned: ChartAnnotation;
             if (src.kind === 'HORIZONTAL') {
               cloned = { ...src, id: cloneId, price: Number((src.price * 1.002).toFixed(2)) };

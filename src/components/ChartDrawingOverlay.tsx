@@ -29,6 +29,7 @@ import {
   computeAutoFlatChannelPrice,
   computeLinearRegressionChannel,
   dateStrToIstSec,
+  formatIstDateStr,
   getBarChartTime,
   isDateScaleTimeframe,
   isLineOrChannelTool,
@@ -39,10 +40,11 @@ export type { DrawingTool };
 export type DrawingLineStyle = 'solid' | 'dashed' | 'dotted';
 
 export interface ChartAnchor {
-  logical: number;
   price: number;
   timeSec?: number;
+  timeMs?: number;
   timeKey?: string;
+  logical?: number;
 }
 
 export interface DrawingStyleProps {
@@ -793,14 +795,16 @@ function computeAutoChannelOffset(
   const refPrice = Math.max((Math.abs(p1.price) + Math.abs(p2.price)) * 0.5, 1);
   if (bars.length === 0) return Number((refPrice * 0.02).toFixed(2));
 
-  const i1 = Math.max(0, Math.min(bars.length - 1, Math.round(Math.min(p1.logical, p2.logical))));
-  const i2 = Math.max(0, Math.min(bars.length - 1, Math.round(Math.max(p1.logical, p2.logical))));
-  const span = Math.max(p2.logical - p1.logical, 1e-6);
+  const l1 = p1.logical ?? 0;
+  const l2 = p2.logical ?? 0;
+  const i1 = Math.max(0, Math.min(bars.length - 1, Math.round(Math.min(l1, l2))));
+  const i2 = Math.max(0, Math.min(bars.length - 1, Math.round(Math.max(l1, l2))));
+  const span = Math.max(l2 - l1, 1e-6);
 
   let maxAbove = 0;
   let maxBelow = 0;
   for (let i = i1; i <= i2; i++) {
-    const baseAtI = p1.price + ((p2.price - p1.price) * (i - p1.logical)) / span;
+    const baseAtI = p1.price + ((p2.price - p1.price) * (i - l1)) / span;
     const above = bars[i].high - baseAtI;
     const below = baseAtI - bars[i].low;
     if (above > maxAbove) maxAbove = above;
@@ -942,6 +946,79 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
     setDragState(null);
   }, [activeTool, seriesKey]);
 
+  const computeExactTimestampFromLogical = useCallback(
+    (logical: number): { timeSec: number; timeMs: number; timeKey?: string } | null => {
+      if (bars.length === 0 || !Number.isFinite(logical)) return null;
+      const stepSec = TF_SECONDS[timeframe];
+      const lastIdx = bars.length - 1;
+
+      if (logical <= 0) {
+        const sec = bars[0].timeSec + logical * stepSec;
+        return {
+          timeSec: Number(sec.toFixed(3)),
+          timeMs: Math.round(sec * 1000),
+          timeKey: Math.abs(logical) < 0.02 ? bars[0].timeKey : undefined,
+        };
+      }
+
+      if (logical >= lastIdx) {
+        const sec = bars[lastIdx].timeSec + (logical - lastIdx) * stepSec;
+        return {
+          timeSec: Number(sec.toFixed(3)),
+          timeMs: Math.round(sec * 1000),
+          timeKey: Math.abs(logical - lastIdx) < 0.02 ? bars[lastIdx].timeKey : undefined,
+        };
+      }
+
+      const i0 = Math.floor(logical);
+      const i1 = Math.min(lastIdx, i0 + 1);
+      const frac = logical - i0;
+      const t0 = bars[i0].timeSec;
+      const t1 = bars[i1].timeSec;
+      const gapSec = t1 - t0;
+
+      // Exact integer bar click or tiny sub-pixel jitter around candle center
+      if (Math.abs(frac) < 0.03) {
+        return {
+          timeSec: t0,
+          timeMs: Math.round(t0 * 1000),
+          timeKey: bars[i0].timeKey,
+        };
+      }
+      if (Math.abs(frac - 1) < 0.03) {
+        return {
+          timeSec: t1,
+          timeMs: Math.round(t1 * 1000),
+          timeKey: bars[i1].timeKey,
+        };
+      }
+
+      // Consecutive bars without overnight/weekend gap: exact continuous time interpolation
+      if (gapSec > 0 && gapSec <= stepSec * 2.5) {
+        const exactSec = t0 + gapSec * frac;
+        return {
+          timeSec: Number(exactSec.toFixed(3)),
+          timeMs: Math.round(exactSec * 1000),
+        };
+      }
+
+      // Across an overnight/weekend market gap: keep timestamp anchored to its session side instead of bogus mid-night times
+      if (frac <= 0.5) {
+        const exactSec = t0 + frac * stepSec;
+        return {
+          timeSec: Number(exactSec.toFixed(3)),
+          timeMs: Math.round(exactSec * 1000),
+        };
+      }
+      const exactSec = t1 - (1 - frac) * stepSec;
+      return {
+        timeSec: Number(exactSec.toFixed(3)),
+        timeMs: Math.round(exactSec * 1000),
+      };
+    },
+    [bars, timeframe]
+  );
+
   const enrichAnchor = useCallback(
     (logical: number, rawPrice: number, applyMagnet: boolean): ChartAnchor => {
       const roundedIdx = Math.round(logical);
@@ -949,27 +1026,16 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const bar = inBounds ? bars[roundedIdx] : undefined;
 
       if (!applyMagnet || !bar) {
-        if (bar) {
-          return {
-            logical,
-            price: rawPrice,
-            timeSec: bar.timeSec,
-            timeKey: bar.timeKey,
-          };
-        }
-        if (bars.length > 0) {
-          const clampedIdx = Math.max(0, Math.min(bars.length - 1, roundedIdx));
-          const refBar = bars[clampedIdx];
-          const synthTimeSec = Math.round(
-            refBar.timeSec + (logical - clampedIdx) * TF_SECONDS[timeframe]
-          );
-          return {
-            logical,
-            price: rawPrice,
-            timeSec: synthTimeSec,
-          };
-        }
-        return { logical, price: rawPrice };
+        const exactTime = computeExactTimestampFromLogical(logical);
+        return exactTime
+          ? {
+              price: rawPrice,
+              timeSec: exactTime.timeSec,
+              timeMs: exactTime.timeMs,
+              timeKey: exactTime.timeKey,
+              logical,
+            }
+          : { price: rawPrice, logical };
       }
 
       let targetIdx = roundedIdx;
@@ -1003,13 +1069,14 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       }
 
       return {
-        logical: targetIdx,
         price: best,
         timeSec: targetBar.timeSec,
+        timeMs: Math.round(targetBar.timeSec * 1000),
         timeKey: targetBar.timeKey,
+        logical: targetIdx,
       };
     },
-    [bars, timeframe]
+    [bars, computeExactTimestampFromLogical]
   );
 
   const pixelToAnchor = useCallback(
@@ -1046,12 +1113,23 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
 
   const resolveAnchorBarIndex = useCallback(
     (anchor: ChartAnchor): number | null => {
+      const targetSec =
+        anchor.timeMs !== undefined && Number.isFinite(anchor.timeMs)
+          ? anchor.timeMs / 1000
+          : anchor.timeSec !== undefined && Number.isFinite(anchor.timeSec)
+          ? anchor.timeSec
+          : undefined;
+
+      if (targetSec !== undefined) {
+        const roundedSec = Math.round(targetSec);
+        if (Math.abs(targetSec - roundedSec) < 0.05) {
+          const idx = barIndexLookup.bySec.get(roundedSec);
+          if (idx !== undefined) return idx;
+        }
+        return null;
+      }
       if (anchor.timeKey !== undefined) {
         const idx = barIndexLookup.byKey.get(anchor.timeKey);
-        if (idx !== undefined) return idx;
-      }
-      if (anchor.timeSec !== undefined) {
-        const idx = barIndexLookup.bySec.get(anchor.timeSec);
         if (idx !== undefined) return idx;
       }
       return null;
@@ -1060,6 +1138,9 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
   );
 
   const getAnchorTargetSec = useCallback((anchor: ChartAnchor): number | null => {
+    if (anchor.timeMs !== undefined && Number.isFinite(anchor.timeMs)) {
+      return anchor.timeMs / 1000;
+    }
     if (anchor.timeSec !== undefined && Number.isFinite(anchor.timeSec)) {
       return anchor.timeSec;
     }
@@ -1074,24 +1155,47 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
     return null;
   }, []);
 
-  // Resolve any anchor across timeframes using its true timestamp (interpolated / extrapolated against current bars)
+  // Resolve any anchor across timeframes using its true epoch timestamp (never candle index)
   const resolveEffectiveLogical = useCallback(
     (anchor: ChartAnchor): number => {
-      if (bars.length === 0) return anchor.logical;
+      if (bars.length === 0) return anchor.logical ?? 0;
+
+      const targetSec = getAnchorTargetSec(anchor);
+      if (targetSec === null) return anchor.logical ?? 0;
+
+      // 1. Exact bar timestamp match
       const exactIdx = resolveAnchorBarIndex(anchor);
       if (exactIdx !== null) return exactIdx;
 
-      const targetSec = getAnchorTargetSec(anchor);
-      if (targetSec === null) return anchor.logical;
+      // 2. Date-scale timeframes (1D / 1W / 1M): match calendar date / month bucket accurately
+      if (isDateScaleTimeframe(timeframe)) {
+        const targetDateStr = formatIstDateStr(targetSec * 1000);
+        const directDateIdx = barIndexLookup.byKey.get(targetDateStr);
+        if (directDateIdx !== undefined) return directDateIdx;
+
+        if (timeframe === '1M') {
+          const targetYm = targetDateStr.slice(0, 7);
+          const monthIdx = bars.findIndex((b) => b.timeKey.startsWith(targetYm));
+          if (monthIdx >= 0) return monthIdx;
+        }
+      }
 
       const firstSec = bars[0].timeSec;
       const lastIdx = bars.length - 1;
       const lastSec = bars[lastIdx].timeSec;
       const stepSec = TF_SECONDS[timeframe];
 
+      // 3. Outside loaded bar history: scale using real span / bar density
       if (targetSec <= firstSec) {
         if (targetSec === firstSec) return 0;
-        return (targetSec - firstSec) / stepSec;
+        const diffSec = firstSec - targetSec;
+        if (diffSec <= stepSec * 4 || lastIdx === 0) {
+          return (targetSec - firstSec) / stepSec;
+        }
+        const totalSpan = lastSec - firstSec;
+        const avgCalendarPerBar =
+          totalSpan > lastIdx * stepSec * 1.35 ? totalSpan / lastIdx : stepSec;
+        return (targetSec - firstSec) / avgCalendarPerBar;
       }
 
       if (targetSec >= lastSec) {
@@ -1100,10 +1204,16 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         if (isDateScaleTimeframe(timeframe) && diffSec < stepSec) {
           return lastIdx + Math.min(0.45, diffSec / stepSec);
         }
-        return lastIdx + diffSec / stepSec;
+        if (diffSec <= stepSec * 4 || lastIdx === 0) {
+          return lastIdx + diffSec / stepSec;
+        }
+        const totalSpan = lastSec - firstSec;
+        const avgCalendarPerBar =
+          totalSpan > lastIdx * stepSec * 1.35 ? totalSpan / lastIdx : stepSec;
+        return lastIdx + diffSec / avgCalendarPerBar;
       }
 
-      // Binary search for largest index lo where bars[lo].timeSec <= targetSec
+      // 4. Inside [firstSec, lastSec]: binary search largest lo where bars[lo].timeSec <= targetSec
       let lo = 0;
       let hi = lastIdx;
       while (lo < hi) {
@@ -1118,10 +1228,28 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const next = Math.min(lastIdx, lo + 1);
       const span = bars[next].timeSec - bars[lo].timeSec;
       if (span <= 0) return lo;
-      const frac = Math.max(0, Math.min(1, (targetSec - bars[lo].timeSec) / span));
-      return lo + frac;
+
+      // Normal consecutive bars (5m <-> 15m during active session): exact linear time interpolation
+      if (span <= stepSec * 2.5) {
+        const frac = Math.max(0, Math.min(1, (targetSec - bars[lo].timeSec) / span));
+        return lo + frac;
+      }
+
+      // Overnight / weekend / holiday gap between bars[lo] and bars[next]:
+      // Map within the bar's true slot instead of stretching across 18-hour/weekend dead time
+      const diffFromLo = targetSec - bars[lo].timeSec;
+      const diffBeforeNext = bars[next].timeSec - targetSec;
+      if (diffFromLo <= stepSec) {
+        return lo + Math.min(0.48, (diffFromLo / stepSec) * 0.48);
+      }
+      if (diffBeforeNext <= stepSec * 0.5) {
+        return next - Math.min(0.48, (diffBeforeNext / stepSec) * 0.48);
+      }
+      return isDateScaleTimeframe(timeframe)
+        ? lo + Math.min(0.48, (diffFromLo / span) * 0.48)
+        : next;
     },
-    [bars, timeframe, resolveAnchorBarIndex, getAnchorTargetSec]
+    [bars, timeframe, barIndexLookup, resolveAnchorBarIndex, getAnchorTargetSec]
   );
 
   const logicalToPixelX = useCallback(
@@ -1133,29 +1261,29 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         const ts = chart.timeScale();
         const lastIdx = bars.length - 1;
 
+        const barCenterX = (idx: number): number | null => {
+          if (idx < 0 || idx > lastIdx || !bars[idx]) return null;
+          const tx = ts.timeToCoordinate(getBarChartTime(bars[idx], timeframe));
+          if (tx !== null && Number.isFinite(tx)) return Number(tx);
+          const lx = ts.logicalToCoordinate(idx as never);
+          if (lx !== null && Number.isFinite(lx)) return Number(lx);
+          return null;
+        };
+
         if (effLogical >= 0 && effLogical <= lastIdx) {
-          if (Number.isInteger(effLogical) && bars[effLogical]) {
-            const tx = ts.timeToCoordinate(
-              getBarChartTime(bars[effLogical], timeframe)
-            );
-            if (tx !== null && Number.isFinite(tx)) {
-              return Number(tx);
-            }
+          if (Number.isInteger(effLogical)) {
+            const exactX = barCenterX(effLogical);
+            if (exactX !== null) return exactX;
           }
           const i0 = Math.floor(effLogical);
           const i1 = Math.min(lastIdx, i0 + 1);
-          const x0 = ts.logicalToCoordinate(i0 as never);
+          const x0 = barCenterX(i0);
           if (i0 === i1) {
-            if (x0 !== null && Number.isFinite(x0)) return Number(x0);
+            if (x0 !== null) return x0;
           } else {
-            const x1 = ts.logicalToCoordinate(i1 as never);
-            if (
-              x0 !== null &&
-              x1 !== null &&
-              Number.isFinite(x0) &&
-              Number.isFinite(x1)
-            ) {
-              return Number(x0) + (Number(x1) - Number(x0)) * (effLogical - i0);
+            const x1 = barCenterX(i1);
+            if (x0 !== null && x1 !== null) {
+              return x0 + (x1 - x0) * (effLogical - i0);
             }
           }
         }
@@ -1177,14 +1305,12 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
             ? Math.max(0, Math.min(lastIdx, Math.round(visRange.to - 1)))
             : lastIdx;
         const altB = refB !== refA ? refB : Math.min(lastIdx, Math.max(0, refA + 1));
-        const xA = ts.logicalToCoordinate(refA as never);
-        const xB = ts.logicalToCoordinate(altB as never);
-        if (xA !== null && Number.isFinite(xA)) {
+        const xA = barCenterX(refA);
+        const xB = barCenterX(altB);
+        if (xA !== null) {
           const pxPerBar =
-            altB !== refA && xB !== null && Number.isFinite(xB)
-              ? (Number(xB) - Number(xA)) / (altB - refA)
-              : 7;
-          return Number(xA) + (effLogical - refA) * pxPerBar;
+            altB !== refA && xB !== null ? (xB - xA) / (altB - refA) : 7;
+          return xA + (effLogical - refA) * pxPerBar;
         }
         return null;
       } catch {
@@ -1233,32 +1359,18 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const baseLogical = resolveEffectiveLogical(origAnchor);
       const nextLogical = baseLogical + dLog;
       const nextPrice = origAnchor.price + dPrice;
-      const roundedIdx = Math.round(nextLogical);
-      const bar =
-        roundedIdx >= 0 && roundedIdx < bars.length ? bars[roundedIdx] : undefined;
-      if (bar) {
-        return {
-          logical: nextLogical,
-          price: nextPrice,
-          timeSec: bar.timeSec,
-          timeKey: bar.timeKey,
-        };
-      }
-      if (bars.length > 0) {
-        const clampedIdx = Math.max(0, Math.min(bars.length - 1, roundedIdx));
-        const refBar = bars[clampedIdx];
-        const synthTimeSec = Math.round(
-          refBar.timeSec + (nextLogical - clampedIdx) * TF_SECONDS[timeframe]
-        );
-        return {
-          logical: nextLogical,
-          price: nextPrice,
-          timeSec: synthTimeSec,
-        };
-      }
-      return { logical: nextLogical, price: nextPrice };
+      const exactTime = computeExactTimestampFromLogical(nextLogical);
+      return exactTime
+        ? {
+            price: nextPrice,
+            timeSec: exactTime.timeSec,
+            timeMs: exactTime.timeMs,
+            timeKey: exactTime.timeKey,
+            logical: nextLogical,
+          }
+        : { price: nextPrice, logical: nextLogical };
     },
-    [bars, timeframe, resolveEffectiveLogical]
+    [resolveEffectiveLogical, computeExactTimestampFromLogical]
   );
 
   // Drag handler for selected drawings
@@ -1267,7 +1379,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
     const handleMove = (e: PointerEvent) => {
       const hit = pixelToAnchor(e.clientX, e.clientY, dragState.handle !== 'move');
       if (!hit) return;
-      const dLog = hit.anchor.logical - dragState.startAnchor.logical;
+      const dLog = (hit.anchor.logical ?? 0) - (dragState.startAnchor.logical ?? 0);
       const dPrice = hit.anchor.price - dragState.startAnchor.price;
       const orig = dragState.origAnn;
 
@@ -1526,9 +1638,9 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           p1: draftAnchor,
           p2: hit.anchor,
           flatPrice: computeAutoFlatChannelPrice(
-            draftAnchor.logical,
+            draftAnchor.logical ?? 0,
             draftAnchor.price,
-            hit.anchor.logical,
+            hit.anchor.logical ?? 0,
             hit.anchor.price,
             bars
           ),
@@ -1785,9 +1897,9 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         p1: draftAnchor,
         p2: hoverAnchor,
         flatPrice: computeAutoFlatChannelPrice(
-          draftAnchor.logical,
+          draftAnchor.logical ?? 0,
           draftAnchor.price,
-          hoverAnchor.logical,
+          hoverAnchor.logical ?? 0,
           hoverAnchor.price,
           bars
         ),
