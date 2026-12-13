@@ -1424,3 +1424,45 @@ export function computeAutoFlatChannelPrice(
   return Number((maxAbove >= maxBelow ? maxHigh : minLow).toFixed(2));
 }
 
+export const CHART_ANNOTATIONS_STORAGE_KEY = 'option_chalisa_chart_annotations_v1';
+
+export function loadPersistedChartAnnotationsMap<T = unknown>(): Record<string, T[]> {
+  try {
+    const raw = window.localStorage.getItem(CHART_ANNOTATIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: Record<string, T[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        clean[k] = v as T[];
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function persistChartAnnotationsMap<T = unknown>(
+  map: Record<string, T[]>
+): void {
+  try {
+    const pruned: Record<string, T[]> = {};
+    for (const [k, v] of Object.entries(map)) {
+      if (Array.isArray(v) && v.length > 0) {
+        pruned[k] = v;
+      }
+    }
+    window.localStorage.setItem(
+      CHART_ANNOTATIONS_STORAGE_KEY,
+      JSON.stringify(pruned)
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+

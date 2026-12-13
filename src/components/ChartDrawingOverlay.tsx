@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Copy,
   Crosshair,
   Eraser,
@@ -42,6 +43,7 @@ export interface ChartAnchor {
 
 export interface DrawingStyleProps {
   color?: string;
+  opacity?: number;
   lineWidth?: 1 | 2 | 3 | 4;
   lineStyle?: DrawingLineStyle;
   label?: string;
@@ -242,7 +244,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
 
   useEffect(() => {
     if (!flyoutOpen) return;
-    const handleOutside = (e: MouseEvent) => {
+    const handleOutside = (e: Event) => {
       if (
         flyoutContainerRef.current &&
         !flyoutContainerRef.current.contains(e.target as Node)
@@ -257,10 +259,12 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
         openedByHoverRef.current = false;
       }
     };
-    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('pointerdown', handleOutside, true);
+    document.addEventListener('mousedown', handleOutside, true);
     window.addEventListener('keydown', handleEsc);
     return () => {
-      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('pointerdown', handleOutside, true);
+      document.removeEventListener('mousedown', handleOutside, true);
       window.removeEventListener('keydown', handleEsc);
     };
   }, [flyoutOpen]);
@@ -627,12 +631,25 @@ const FIB_LEVELS = [
   { ratio: 1, label: '100%', color: '#64748B' },
 ];
 
-const COLOR_SWATCHES = [
-  { label: 'Green', hex: '#16A34A' },
+const COLOR_GRID_SWATCHES = [
   { label: 'Red', hex: '#EF4444' },
   { label: 'Orange', hex: '#F97316' },
-  { label: 'Blue', hex: '#2563EB' },
+  { label: 'Amber', hex: '#F59E0B' },
   { label: 'Yellow', hex: '#EAB308' },
+  { label: 'Green', hex: '#22C55E' },
+  { label: 'Emerald', hex: '#10B981' },
+  { label: 'Cyan', hex: '#06B6D4' },
+  { label: 'Sky', hex: '#0EA5E9' },
+  { label: 'Blue', hex: '#2563EB' },
+  { label: 'Indigo', hex: '#6366F1' },
+  { label: 'Violet', hex: '#8B5CF6' },
+  { label: 'Pink', hex: '#EC4899' },
+  { label: 'White', hex: '#F8FAFC' },
+  { label: 'Light Gray', hex: '#CBD5E1' },
+  { label: 'Slate', hex: '#94A3B8' },
+  { label: 'Muted Slate', hex: '#475569' },
+  { label: 'Charcoal', hex: '#1E293B' },
+  { label: 'Black', hex: '#0F172A' },
 ];
 
 function dashArrayForStyle(style: DrawingLineStyle | undefined): string | undefined {
@@ -692,17 +709,10 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
   theme = 'light',
 }) => {
   const isDark = theme === 'dark';
-  const contrastSwatch = isDark ? '#F8FAFC' : '#111827';
-  const swatches = useMemo(
-    () => [
-      ...COLOR_SWATCHES,
-      { label: isDark ? 'White' : 'Black', hex: contrastSwatch },
-    ],
-    [isDark, contrastSwatch]
-  );
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [, setTick] = useState(0);
+  const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [draftAnchor, setDraftAnchor] = useState<ChartAnchor | null>(null);
   const [hoverAnchor, setHoverAnchor] = useState<ChartAnchor | null>(null);
   const [brushPoints, setBrushPoints] = useState<ChartAnchor[]>([]);
@@ -718,6 +728,39 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
     startAnchor: ChartAnchor;
     origAnn: ChartAnnotation;
   } | null>(null);
+
+  useEffect(() => {
+    setColorPickerOpen(false);
+  }, [selectedId]);
+
+  // Click anywhere outside the selected drawing or its floating toolbar to deselect/close immediately
+  useEffect(() => {
+    if (!selectedId) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!target) {
+        onSelectAnnotation(null);
+        return;
+      }
+      if (target.closest('[data-drawing-toolbar="true"]')) {
+        if (
+          colorPickerOpen &&
+          !target.closest('[data-color-picker-area="true"]')
+        ) {
+          setColorPickerOpen(false);
+        }
+        return;
+      }
+      if (target.closest('[data-drawing-item="true"]')) {
+        return;
+      }
+      setColorPickerOpen(false);
+      onSelectAnnotation(null);
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () =>
+      document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+  }, [selectedId, colorPickerOpen, onSelectAnnotation]);
 
   const barIndexLookup = useMemo(() => {
     const byKey = new Map<string, number>();
@@ -1589,8 +1632,10 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
     const isPreview = ann.id.startsWith('preview');
     const isSelected = !isPreview && ann.id === selectedId;
     const strokeColor = ann.color ?? '#2563EB';
+    const annOpacity = Math.max(0.1, Math.min(1, ann.opacity ?? 1));
     const strokeWidth = ann.lineWidth ?? 2;
     const dashArray = dashArrayForStyle(ann.lineStyle);
+    const showHandles = isSelected || isPreview;
     const interactiveCls =
       !isPreview && activeTool === 'CROSSHAIR'
         ? `pointer-events-auto ${
@@ -1608,6 +1653,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       return (
         <g
           key={ann.id}
+          data-drawing-item="true"
           className={interactiveCls}
           onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
         >
@@ -1617,38 +1663,51 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
             y1={y}
             y2={y}
             stroke="transparent"
-            strokeWidth={12}
+            strokeWidth={14}
+            pointerEvents="stroke"
           />
-          <line
-            x1={0}
-            x2={svgWidth}
-            y1={y}
-            y2={y}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 1 : strokeWidth}
-            strokeDasharray={dashArray ?? '6 4'}
-          />
-          <rect
-            x={10}
-            y={y - 10}
-            width={pillW}
-            height={19}
-            rx={3}
-            fill={strokeColor}
-            stroke={isSelected ? '#FFFFFF' : 'none'}
-            strokeWidth={1.2}
-          />
-          <text
-            x={10 + pillW / 2}
-            y={y + 3}
-            textAnchor="middle"
-            fill="#FFFFFF"
-            fontSize="10"
-            fontFamily="JetBrains Mono, monospace"
-            fontWeight="700"
-          >
-            {textLabel}
-          </text>
+          <g opacity={annOpacity}>
+            <line
+              x1={0}
+              x2={svgWidth}
+              y1={y}
+              y2={y}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 1 : strokeWidth}
+              strokeDasharray={dashArray ?? '6 4'}
+            />
+            <rect
+              x={10}
+              y={y - 10}
+              width={pillW}
+              height={19}
+              rx={3}
+              fill={strokeColor}
+              stroke={isSelected ? '#FFFFFF' : 'none'}
+              strokeWidth={1.2}
+            />
+            <text
+              x={10 + pillW / 2}
+              y={y + 3}
+              textAnchor="middle"
+              fill="#FFFFFF"
+              fontSize="10"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="700"
+            >
+              {textLabel}
+            </text>
+          </g>
+          {showHandles && (
+            <circle
+              cx={Math.min(svgWidth * 0.5, 320)}
+              cy={y}
+              r={isSelected ? 5 : 3.5}
+              fill="#FFFFFF"
+              stroke={strokeColor}
+              strokeWidth={1.8}
+            />
+          )}
         </g>
       );
     }
@@ -1658,66 +1717,73 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
       return (
-        <g key={ann.id} className={interactiveCls}>
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
             x1={a.x}
             y1={a.y}
             x2={b.x}
             y2={b.y}
             stroke="transparent"
-            strokeWidth={12}
+            strokeWidth={14}
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
-          <line
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          {ann.label && (
-            <text
-              x={(a.x + b.x) / 2}
-              y={(a.y + b.y) / 2 - 7}
-              textAnchor="middle"
-              fill={strokeColor}
-              fontSize="11"
-              fontWeight="700"
-            >
-              {ann.label}
-            </text>
+          <g opacity={annOpacity}>
+            <line
+              x1={a.x}
+              y1={a.y}
+              x2={b.x}
+              y2={b.y}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            {ann.label && (
+              <text
+                x={(a.x + b.x) / 2}
+                y={(a.y + b.y) / 2 - 7}
+                textAnchor="middle"
+                fill={strokeColor}
+                fontSize="11"
+                fontWeight="700"
+              >
+                {ann.label}
+              </text>
+            )}
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                className={
+                  !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                    ? 'cursor-grab'
+                    : undefined
+                }
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                className={
+                  !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                    ? 'cursor-grab'
+                    : undefined
+                }
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+            </>
           )}
-          <circle
-            cx={a.x}
-            cy={a.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-grab'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
-          <circle
-            cx={b.x}
-            cy={b.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-grab'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
-          />
         </g>
       );
     }
@@ -1735,116 +1801,124 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const midCenterY2 = (b.y + b2Y) * 0.5;
 
       return (
-        <g key={ann.id} className={interactiveCls}>
-          <polygon
-            points={`${a.x},${a.y} ${b.x},${b.y} ${b.x},${b2Y} ${a.x},${a2Y}`}
-            fill={strokeColor}
-            fillOpacity={isSelected ? 0.16 : 0.09}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={a.x}
-            y1={midCenterY1}
-            x2={b.x}
-            y2={midCenterY2}
-            stroke={strokeColor}
-            strokeOpacity={0.45}
-            strokeWidth={1}
-            strokeDasharray="4 4"
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
-            stroke="transparent"
-            strokeWidth={10}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={a.x}
-            y1={a2Y}
-            x2={b.x}
-            y2={b2Y}
-            stroke="transparent"
-            strokeWidth={10}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
-          />
-          <line
-            x1={a.x}
-            y1={a2Y}
-            x2={b.x}
-            y2={b2Y}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          {ann.label && (
-            <text
-              x={midX}
-              y={Math.min((a.y + b.y) * 0.5, midParallelY) - 8}
-              textAnchor="middle"
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
+          <g opacity={annOpacity}>
+            <polygon
+              points={`${a.x},${a.y} ${b.x},${b.y} ${b.x},${b2Y} ${a.x},${a2Y}`}
               fill={strokeColor}
-              fontSize="11"
-              fontWeight="700"
-            >
-              {ann.label}
-            </text>
+              fillOpacity={isSelected ? 0.16 : 0.09}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={a.x}
+              y1={midCenterY1}
+              x2={b.x}
+              y2={midCenterY2}
+              stroke={strokeColor}
+              strokeOpacity={0.45}
+              strokeWidth={1}
+              strokeDasharray="4 4"
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={a.x}
+              y1={a.y}
+              x2={b.x}
+              y2={b.y}
+              stroke="transparent"
+              strokeWidth={12}
+              pointerEvents="stroke"
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={a.x}
+              y1={a.y}
+              x2={b.x}
+              y2={b.y}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={a.x}
+              y1={a2Y}
+              x2={b.x}
+              y2={b2Y}
+              stroke="transparent"
+              strokeWidth={12}
+              pointerEvents="stroke"
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
+            />
+            <line
+              x1={a.x}
+              y1={a2Y}
+              x2={b.x}
+              y2={b2Y}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            {ann.label && (
+              <text
+                x={midX}
+                y={Math.min((a.y + b.y) * 0.5, midParallelY) - 8}
+                textAnchor="middle"
+                fill={strokeColor}
+                fontSize="11"
+                fontWeight="700"
+              >
+                {ann.label}
+              </text>
+            )}
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                className={
+                  !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                    ? 'cursor-grab'
+                    : undefined
+                }
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                className={
+                  !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                    ? 'cursor-grab'
+                    : undefined
+                }
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+              <circle
+                cx={midX}
+                cy={midParallelY}
+                r={isSelected ? 5 : 3.4}
+                fill={strokeColor}
+                stroke="#FFFFFF"
+                strokeWidth={1.5}
+                className={
+                  !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                    ? 'cursor-ns-resize'
+                    : undefined
+                }
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
+              />
+            </>
           )}
-          <circle
-            cx={a.x}
-            cy={a.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-grab'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
-          <circle
-            cx={b.x}
-            cy={b.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-grab'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
-          />
-          <circle
-            cx={midX}
-            cy={midParallelY}
-            r={isSelected ? 4.8 : 3.4}
-            fill={strokeColor}
-            stroke="#FFFFFF"
-            strokeWidth={1.5}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-ns-resize'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
-          />
         </g>
       );
     }
@@ -1860,55 +1934,62 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const endX = a.x + dx * scale;
       const endY = a.y + dy * scale;
       return (
-        <g key={ann.id} className={interactiveCls}>
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
             x1={a.x}
             y1={a.y}
             x2={endX}
             y2={endY}
             stroke="transparent"
-            strokeWidth={12}
+            strokeWidth={14}
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
-          <line
-            x1={a.x}
-            y1={a.y}
-            x2={endX}
-            y2={endY}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          {ann.label && (
-            <text
-              x={b.x + 8}
-              y={b.y - 6}
-              fill={strokeColor}
-              fontSize="11"
-              fontWeight="700"
-            >
-              {ann.label}
-            </text>
+          <g opacity={annOpacity}>
+            <line
+              x1={a.x}
+              y1={a.y}
+              x2={endX}
+              y2={endY}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            {ann.label && (
+              <text
+                x={b.x + 8}
+                y={b.y - 6}
+                fill={strokeColor}
+                fontSize="11"
+                fontWeight="700"
+              >
+                {ann.label}
+              </text>
+            )}
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+            </>
           )}
-          <circle
-            cx={a.x}
-            cy={a.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
-          <circle
-            cx={b.x}
-            cy={b.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
-          />
         </g>
       );
     }
@@ -1922,31 +2003,33 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const w = Math.max(Math.abs(b.x - a.x), 4);
       const h = Math.max(Math.abs(b.y - a.y), 4);
       return (
-        <g key={ann.id} className={interactiveCls}>
-          <rect
-            x={x}
-            y={y}
-            width={w}
-            height={h}
-            fill={strokeColor}
-            fillOpacity={isSelected ? 0.2 : 0.13}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          {ann.label && (
-            <text
-              x={x + 6}
-              y={y + 14}
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
+          <g opacity={annOpacity}>
+            <rect
+              x={x}
+              y={y}
+              width={w}
+              height={h}
               fill={strokeColor}
-              fontSize="11"
-              fontWeight="700"
-            >
-              {ann.label}
-            </text>
-          )}
-          {isSelected && (
+              fillOpacity={isSelected ? 0.2 : 0.13}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            {ann.label && (
+              <text
+                x={x + 6}
+                y={y + 14}
+                fill={strokeColor}
+                fontSize="11"
+                fontWeight="700"
+              >
+                {ann.label}
+              </text>
+            )}
+          </g>
+          {showHandles && (
             <>
               <circle
                 cx={a.x}
@@ -1982,37 +2065,62 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       return (
         <g
           key={ann.id}
+          data-drawing-item="true"
           className={interactiveCls}
           onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
         >
-          {FIB_LEVELS.map((lvl) => {
-            const lvlPrice = ann.p1.price + diff * lvl.ratio;
-            const y = priceToY(lvlPrice);
-            if (y === null) return null;
-            return (
-              <g key={lvl.label}>
-                <line
-                  x1={leftX}
-                  x2={rightX}
-                  y1={y}
-                  y2={y}
-                  stroke={lvl.color}
-                  strokeWidth={1.2}
-                  strokeDasharray="4 2"
-                />
-                <text
-                  x={leftX + 4}
-                  y={y - 3}
-                  fill={lvl.color}
-                  fontSize="10"
-                  fontFamily="JetBrains Mono, monospace"
-                  fontWeight="700"
-                >
-                  {lvl.label} ({lvlPrice.toFixed(1)})
-                </text>
-              </g>
-            );
-          })}
+          <g opacity={annOpacity}>
+            {FIB_LEVELS.map((lvl) => {
+              const lvlPrice = ann.p1.price + diff * lvl.ratio;
+              const y = priceToY(lvlPrice);
+              if (y === null) return null;
+              return (
+                <g key={lvl.label}>
+                  <line
+                    x1={leftX}
+                    x2={rightX}
+                    y1={y}
+                    y2={y}
+                    stroke={lvl.color}
+                    strokeWidth={Math.max(1.2, strokeWidth * 0.7)}
+                    strokeDasharray={dashArray ?? '4 2'}
+                  />
+                  <text
+                    x={leftX + 4}
+                    y={y - 3}
+                    fill={lvl.color}
+                    fontSize="10"
+                    fontFamily="JetBrains Mono, monospace"
+                    fontWeight="700"
+                  >
+                    {lvl.label} ({lvlPrice.toFixed(1)})
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+            </>
+          )}
         </g>
       );
     }
@@ -2033,41 +2141,66 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       return (
         <g
           key={ann.id}
+          data-drawing-item="true"
           className={interactiveCls}
           onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
         >
-          <rect
-            x={x}
-            y={y}
-            width={w}
-            height={h}
-            fill={color}
-            fillOpacity={0.14}
-            stroke={color}
-            strokeWidth={isSelected ? 2 : 1.3}
-            strokeDasharray={dashArray}
-          />
-          <rect
-            x={x + w / 2 - 80}
-            y={y + h / 2 - 12}
-            width={160}
-            height={24}
-            rx={4}
-            fill={color}
-          />
-          <text
-            x={x + w / 2}
-            y={y + h / 2 + 4}
-            textAnchor="middle"
-            fill="#FFFFFF"
-            fontSize="10"
-            fontFamily="JetBrains Mono, monospace"
-            fontWeight="700"
-          >
-            {diff >= 0 ? '+' : ''}
-            {diff.toFixed(2)} ({pct >= 0 ? '+' : ''}
-            {pct.toFixed(2)}%) · {barCount}b
-          </text>
+          <g opacity={annOpacity}>
+            <rect
+              x={x}
+              y={y}
+              width={w}
+              height={h}
+              fill={color}
+              fillOpacity={0.14}
+              stroke={color}
+              strokeWidth={isSelected ? 2 : 1.3}
+              strokeDasharray={dashArray}
+            />
+            <rect
+              x={x + w / 2 - 80}
+              y={y + h / 2 - 12}
+              width={160}
+              height={24}
+              rx={4}
+              fill={color}
+            />
+            <text
+              x={x + w / 2}
+              y={y + h / 2 + 4}
+              textAnchor="middle"
+              fill="#FFFFFF"
+              fontSize="10"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="700"
+            >
+              {diff >= 0 ? '+' : ''}
+              {diff.toFixed(2)} ({pct >= 0 ? '+' : ''}
+              {pct.toFixed(2)}%) · {barCount}b
+            </text>
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={5}
+                fill="#FFFFFF"
+                stroke={color}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={5}
+                fill="#FFFFFF"
+                stroke={color}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+            </>
+          )}
         </g>
       );
     }
@@ -2081,19 +2214,21 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
         .join(' ');
       return (
-        <g key={ann.id} className={interactiveCls}>
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <path
             d={d}
             fill="none"
             stroke="transparent"
-            strokeWidth={12}
+            strokeWidth={14}
             strokeLinecap="round"
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
           <path
             d={d}
             fill="none"
             stroke={strokeColor}
+            strokeOpacity={annOpacity}
             strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
             strokeDasharray={dashArray}
             strokeLinecap="round"
@@ -2113,6 +2248,8 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       return (
         <g
           key={ann.id}
+          data-drawing-item="true"
+          opacity={annOpacity}
           className={interactiveCls}
           onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
         >
@@ -2148,61 +2285,66 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         : ann.anchor.price.toFixed(2);
       const pillW = Math.max(textLabel.length * 6.5 + 14, 58);
       return (
-        <g key={ann.id} className={interactiveCls}>
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
             x1={pos.x}
             x2={svgWidth}
             y1={pos.y}
             y2={pos.y}
             stroke="transparent"
-            strokeWidth={12}
+            strokeWidth={14}
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
-          <line
-            x1={pos.x}
-            x2={svgWidth}
-            y1={pos.y}
-            y2={pos.y}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.9 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <rect
-            x={Math.min(pos.x + 12, Math.max(12, svgWidth - pillW - 10))}
-            y={pos.y - 22}
-            width={pillW}
-            height={17}
-            rx={3}
-            fill={strokeColor}
-            opacity={0.92}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <text
-            x={Math.min(pos.x + 12, Math.max(12, svgWidth - pillW - 10)) + pillW / 2}
-            y={pos.y - 10}
-            textAnchor="middle"
-            fill="#FFFFFF"
-            fontSize="9.5"
-            fontFamily="JetBrains Mono, monospace"
-            fontWeight="700"
-          >
-            {textLabel}
-          </text>
-          <circle
-            cx={pos.x}
-            cy={pos.y}
-            r={isSelected ? 5 : 3.6}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-grab'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
+          <g opacity={annOpacity}>
+            <line
+              x1={pos.x}
+              x2={svgWidth}
+              y1={pos.y}
+              y2={pos.y}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.9 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <rect
+              x={Math.min(pos.x + 12, Math.max(12, svgWidth - pillW - 10))}
+              y={pos.y - 22}
+              width={pillW}
+              height={17}
+              rx={3}
+              fill={strokeColor}
+              opacity={0.92}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <text
+              x={Math.min(pos.x + 12, Math.max(12, svgWidth - pillW - 10)) + pillW / 2}
+              y={pos.y - 10}
+              textAnchor="middle"
+              fill="#FFFFFF"
+              fontSize="9.5"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="700"
+            >
+              {textLabel}
+            </text>
+          </g>
+          {showHandles && (
+            <circle
+              cx={pos.x}
+              cy={pos.y}
+              r={isSelected ? 5.2 : 3.6}
+              fill="#FFFFFF"
+              stroke={strokeColor}
+              strokeWidth={1.8}
+              className={
+                !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                  ? 'cursor-grab'
+                  : undefined
+              }
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+            />
+          )}
         </g>
       );
     }
@@ -2217,65 +2359,70 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const pillW = Math.max(timeLabel.length * 6.2 + 14, 54);
       const pillX = Math.max(4, Math.min(pos.x - pillW / 2, svgWidth - pillW - 4));
       return (
-        <g key={ann.id} className={interactiveCls}>
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
             x1={pos.x}
             x2={pos.x}
             y1={0}
             y2={svgHeight}
             stroke="transparent"
-            strokeWidth={12}
+            strokeWidth={14}
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
-          <line
-            x1={pos.x}
-            x2={pos.x}
-            y1={0}
-            y2={svgHeight}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.9 : strokeWidth}
-            strokeDasharray={dashArray ?? '5 4'}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          {timeLabel && (
-            <>
-              <rect
-                x={pillX}
-                y={Math.max(4, svgHeight - 24)}
-                width={pillW}
-                height={18}
-                rx={3}
-                fill={strokeColor}
-                opacity={0.94}
-                onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-              />
-              <text
-                x={pillX + pillW / 2}
-                y={Math.max(16, svgHeight - 11.5)}
-                textAnchor="middle"
-                fill="#FFFFFF"
-                fontSize="9.5"
-                fontFamily="JetBrains Mono, monospace"
-                fontWeight="700"
-              >
-                {timeLabel}
-              </text>
-            </>
+          <g opacity={annOpacity}>
+            <line
+              x1={pos.x}
+              x2={pos.x}
+              y1={0}
+              y2={svgHeight}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.9 : strokeWidth}
+              strokeDasharray={dashArray ?? '5 4'}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            {timeLabel && (
+              <>
+                <rect
+                  x={pillX}
+                  y={Math.max(4, svgHeight - 24)}
+                  width={pillW}
+                  height={18}
+                  rx={3}
+                  fill={strokeColor}
+                  opacity={0.94}
+                  onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+                />
+                <text
+                  x={pillX + pillW / 2}
+                  y={Math.max(16, svgHeight - 11.5)}
+                  textAnchor="middle"
+                  fill="#FFFFFF"
+                  fontSize="9.5"
+                  fontFamily="JetBrains Mono, monospace"
+                  fontWeight="700"
+                >
+                  {timeLabel}
+                </text>
+              </>
+            )}
+          </g>
+          {showHandles && (
+            <circle
+              cx={pos.x}
+              cy={svgHeight * 0.5}
+              r={isSelected ? 5.2 : 3.5}
+              fill="#FFFFFF"
+              stroke={strokeColor}
+              strokeWidth={1.8}
+              className={
+                !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                  ? 'cursor-ew-resize'
+                  : undefined
+              }
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+            />
           )}
-          <circle
-            cx={pos.x}
-            cy={svgHeight * 0.5}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-ew-resize'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
         </g>
       );
     }
@@ -2291,14 +2438,15 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const timeW = Math.max(timeLabel.length * 6.2 + 14, 54);
       const timeX = Math.max(4, Math.min(pos.x - timeW / 2, svgWidth - timeW - 4));
       return (
-        <g key={ann.id} className={interactiveCls}>
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
             x1={0}
             x2={svgWidth}
             y1={pos.y}
             y2={pos.y}
             stroke="transparent"
-            strokeWidth={10}
+            strokeWidth={12}
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
           <line
@@ -2307,71 +2455,76 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
             y1={0}
             y2={svgHeight}
             stroke="transparent"
-            strokeWidth={10}
+            strokeWidth={12}
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
-          <line
-            x1={0}
-            x2={svgWidth}
-            y1={pos.y}
-            y2={pos.y}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray ?? '5 4'}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={pos.x}
-            x2={pos.x}
-            y1={0}
-            y2={svgHeight}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray ?? '5 4'}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <rect x={8} y={pos.y - 9.5} width={priceW} height={18} rx={3} fill={strokeColor} opacity={0.94} />
-          <text
-            x={8 + priceW / 2}
-            y={pos.y + 3}
-            textAnchor="middle"
-            fill="#FFFFFF"
-            fontSize="9.5"
-            fontFamily="JetBrains Mono, monospace"
-            fontWeight="700"
-          >
-            {priceLabel}
-          </text>
-          {timeLabel && (
-            <>
-              <rect x={timeX} y={Math.max(4, svgHeight - 24)} width={timeW} height={18} rx={3} fill={strokeColor} opacity={0.94} />
-              <text
-                x={timeX + timeW / 2}
-                y={Math.max(16, svgHeight - 11.5)}
-                textAnchor="middle"
-                fill="#FFFFFF"
-                fontSize="9.5"
-                fontFamily="JetBrains Mono, monospace"
-                fontWeight="700"
-              >
-                {timeLabel}
-              </text>
-            </>
+          <g opacity={annOpacity}>
+            <line
+              x1={0}
+              x2={svgWidth}
+              y1={pos.y}
+              y2={pos.y}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray ?? '5 4'}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={pos.x}
+              x2={pos.x}
+              y1={0}
+              y2={svgHeight}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray ?? '5 4'}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <rect x={8} y={pos.y - 9.5} width={priceW} height={18} rx={3} fill={strokeColor} opacity={0.94} />
+            <text
+              x={8 + priceW / 2}
+              y={pos.y + 3}
+              textAnchor="middle"
+              fill="#FFFFFF"
+              fontSize="9.5"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="700"
+            >
+              {priceLabel}
+            </text>
+            {timeLabel && (
+              <>
+                <rect x={timeX} y={Math.max(4, svgHeight - 24)} width={timeW} height={18} rx={3} fill={strokeColor} opacity={0.94} />
+                <text
+                  x={timeX + timeW / 2}
+                  y={Math.max(16, svgHeight - 11.5)}
+                  textAnchor="middle"
+                  fill="#FFFFFF"
+                  fontSize="9.5"
+                  fontFamily="JetBrains Mono, monospace"
+                  fontWeight="700"
+                >
+                  {timeLabel}
+                </text>
+              </>
+            )}
+          </g>
+          {showHandles && (
+            <circle
+              cx={pos.x}
+              cy={pos.y}
+              r={isSelected ? 5.2 : 3.8}
+              fill="#FFFFFF"
+              stroke={strokeColor}
+              strokeWidth={1.8}
+              className={
+                !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                  ? 'cursor-move'
+                  : undefined
+              }
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+            />
           )}
-          <circle
-            cx={pos.x}
-            cy={pos.y}
-            r={isSelected ? 5.2 : 3.8}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-move'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
         </g>
       );
     }
@@ -2390,66 +2543,73 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const x2 = a.x + ux * 2600;
       const y2 = a.y + uy * 2600;
       return (
-        <g key={ann.id} className={interactiveCls}>
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
             x1={x1}
             y1={y1}
             x2={x2}
             y2={y2}
             stroke="transparent"
-            strokeWidth={12}
+            strokeWidth={14}
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
-          <line
-            x1={x1}
-            y1={y1}
-            x2={x2}
-            y2={y2}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          {ann.label && (
-            <text
-              x={(a.x + b.x) / 2}
-              y={(a.y + b.y) / 2 - 7}
-              textAnchor="middle"
-              fill={strokeColor}
-              fontSize="11"
-              fontWeight="700"
-            >
-              {ann.label}
-            </text>
+          <g opacity={annOpacity}>
+            <line
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            {ann.label && (
+              <text
+                x={(a.x + b.x) / 2}
+                y={(a.y + b.y) / 2 - 7}
+                textAnchor="middle"
+                fill={strokeColor}
+                fontSize="11"
+                fontWeight="700"
+              >
+                {ann.label}
+              </text>
+            )}
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                className={
+                  !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                    ? 'cursor-grab'
+                    : undefined
+                }
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                className={
+                  !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                    ? 'cursor-grab'
+                    : undefined
+                }
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+            </>
           )}
-          <circle
-            cx={a.x}
-            cy={a.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-grab'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
-          <circle
-            cx={b.x}
-            cy={b.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-grab'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
-          />
         </g>
       );
     }
@@ -2468,76 +2628,83 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const boxX = Math.max(8, Math.min((a.x + b.x) / 2 - boxW / 2, svgWidth - boxW - 8));
       const boxY = Math.max(8, Math.min((a.y + b.y) / 2 - 44, svgHeight - 46));
       return (
-        <g key={ann.id} className={interactiveCls}>
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
             x1={a.x}
             y1={a.y}
             x2={b.x}
             y2={b.y}
             stroke="transparent"
-            strokeWidth={12}
+            strokeWidth={14}
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
-          <line
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <rect
-            x={boxX}
-            y={boxY}
-            width={boxW}
-            height={36}
-            rx={5}
-            fill={isDark ? '#151a24' : '#0f172a'}
-            fillOpacity={0.94}
-            stroke={strokeColor}
-            strokeWidth={1.1}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <text
-            x={boxX + 9}
-            y={boxY + 14}
-            fill={diff >= 0 ? '#34d399' : '#f87171'}
-            fontSize="10"
-            fontFamily="JetBrains Mono, monospace"
-            fontWeight="700"
-          >
-            {line1}
-          </text>
-          <text
-            x={boxX + 9}
-            y={boxY + 28}
-            fill="#cbd5e1"
-            fontSize="9.5"
-            fontFamily="JetBrains Mono, monospace"
-            fontWeight="600"
-          >
-            {line2}
-          </text>
-          <circle
-            cx={a.x}
-            cy={a.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
-          <circle
-            cx={b.x}
-            cy={b.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
-          />
+          <g opacity={annOpacity}>
+            <line
+              x1={a.x}
+              y1={a.y}
+              x2={b.x}
+              y2={b.y}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <rect
+              x={boxX}
+              y={boxY}
+              width={boxW}
+              height={36}
+              rx={5}
+              fill={isDark ? '#151a24' : '#0f172a'}
+              fillOpacity={0.94}
+              stroke={strokeColor}
+              strokeWidth={1.1}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <text
+              x={boxX + 9}
+              y={boxY + 14}
+              fill={diff >= 0 ? '#34d399' : '#f87171'}
+              fontSize="10"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="700"
+            >
+              {line1}
+            </text>
+            <text
+              x={boxX + 9}
+              y={boxY + 28}
+              fill="#cbd5e1"
+              fontSize="9.5"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="600"
+            >
+              {line2}
+            </text>
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+            </>
+          )}
         </g>
       );
     }
@@ -2563,88 +2730,95 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const angleDeg = (Math.atan2(-dy, Math.abs(dx) < 0.001 ? 0.001 : dx) * 180) / Math.PI;
       const angleText = `${angleDeg >= 0 ? '+' : ''}${angleDeg.toFixed(1)}°`;
       return (
-        <g key={ann.id} className={interactiveCls}>
-          <line
-            x1={a.x}
-            y1={a.y}
-            x2={a.x + baseSign * baseLen}
-            y2={a.y}
-            stroke={strokeColor}
-            strokeOpacity={0.55}
-            strokeWidth={1.2}
-            strokeDasharray="3 3"
-          />
-          {dist > 8 && (
-            <path
-              d={`M ${startArcX.toFixed(1)} ${startArcY.toFixed(1)} A ${radius.toFixed(
-                1
-              )} ${radius.toFixed(1)} 0 0 ${sweepFlag} ${endArcX.toFixed(1)} ${endArcY.toFixed(
-                1
-              )}`}
-              fill="none"
-              stroke={strokeColor}
-              strokeOpacity={0.85}
-              strokeWidth={1.4}
-            />
-          )}
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
             x1={a.x}
             y1={a.y}
             x2={b.x}
             y2={b.y}
             stroke="transparent"
-            strokeWidth={12}
+            strokeWidth={14}
+            pointerEvents="stroke"
             onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
           />
-          <line
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <rect
-            x={a.x + baseSign * (radius + 6) - (baseSign < 0 ? 48 : 0)}
-            y={a.y + (dy < 0 ? -20 : 6)}
-            width={48}
-            height={17}
-            rx={3}
-            fill={isDark ? '#151a24' : '#0f172a'}
-            stroke={strokeColor}
-            strokeWidth={1}
-          />
-          <text
-            x={a.x + baseSign * (radius + 6) + (baseSign < 0 ? -24 : 24)}
-            y={a.y + (dy < 0 ? -8.5 : 17.5)}
-            textAnchor="middle"
-            fill="#FBBF24"
-            fontSize="9.5"
-            fontFamily="JetBrains Mono, monospace"
-            fontWeight="700"
-          >
-            {angleText}
-          </text>
-          <circle
-            cx={a.x}
-            cy={a.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
-          <circle
-            cx={b.x}
-            cy={b.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
-          />
+          <g opacity={annOpacity}>
+            <line
+              x1={a.x}
+              y1={a.y}
+              x2={a.x + baseSign * baseLen}
+              y2={a.y}
+              stroke={strokeColor}
+              strokeOpacity={0.55}
+              strokeWidth={1.2}
+              strokeDasharray="3 3"
+            />
+            {dist > 8 && (
+              <path
+                d={`M ${startArcX.toFixed(1)} ${startArcY.toFixed(1)} A ${radius.toFixed(
+                  1
+                )} ${radius.toFixed(1)} 0 0 ${sweepFlag} ${endArcX.toFixed(1)} ${endArcY.toFixed(
+                  1
+                )}`}
+                fill="none"
+                stroke={strokeColor}
+                strokeOpacity={0.85}
+                strokeWidth={1.4}
+              />
+            )}
+            <line
+              x1={a.x}
+              y1={a.y}
+              x2={b.x}
+              y2={b.y}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <rect
+              x={a.x + baseSign * (radius + 6) - (baseSign < 0 ? 48 : 0)}
+              y={a.y + (dy < 0 ? -20 : 6)}
+              width={48}
+              height={17}
+              rx={3}
+              fill={isDark ? '#151a24' : '#0f172a'}
+              stroke={strokeColor}
+              strokeWidth={1}
+            />
+            <text
+              x={a.x + baseSign * (radius + 6) + (baseSign < 0 ? -24 : 24)}
+              y={a.y + (dy < 0 ? -8.5 : 17.5)}
+              textAnchor="middle"
+              fill="#FBBF24"
+              fontSize="9.5"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="700"
+            >
+              {angleText}
+            </text>
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+            </>
+          )}
         </g>
       );
     }
@@ -2695,72 +2869,78 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         return null;
       }
       return (
-        <g key={ann.id} className={interactiveCls}>
-          <polygon
-            points={`${x1},${yu1} ${x2},${yu2} ${x2},${yl2} ${x1},${yl1}`}
-            fill={strokeColor}
-            fillOpacity={isSelected ? 0.16 : 0.1}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={x1}
-            y1={yu1}
-            x2={x2}
-            y2={yu2}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.7 : Math.max(1.4, strokeWidth)}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={x1}
-            y1={ym1}
-            x2={x2}
-            y2={ym2}
-            stroke="#F43F5E"
-            strokeWidth={1.35}
-            strokeDasharray="4 4"
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={x1}
-            y1={yl1}
-            x2={x2}
-            y2={yl2}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.7 : Math.max(1.4, strokeWidth)}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <text
-            x={x2 - 4}
-            y={yu2 - 6}
-            textAnchor="end"
-            fill={strokeColor}
-            fontSize="9.5"
-            fontFamily="JetBrains Mono, monospace"
-            fontWeight="700"
-          >
-            {`Reg ±2σ · R=${reg.pearsonR.toFixed(2)}`}
-          </text>
-          <circle
-            cx={a.x}
-            cy={a.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
-          <circle
-            cx={b.x}
-            cy={b.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
-          />
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
+          <g opacity={annOpacity}>
+            <polygon
+              points={`${x1},${yu1} ${x2},${yu2} ${x2},${yl2} ${x1},${yl1}`}
+              fill={strokeColor}
+              fillOpacity={isSelected ? 0.16 : 0.1}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={x1}
+              y1={yu1}
+              x2={x2}
+              y2={yu2}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.7 : Math.max(1.4, strokeWidth)}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={x1}
+              y1={ym1}
+              x2={x2}
+              y2={ym2}
+              stroke="#F43F5E"
+              strokeWidth={1.35}
+              strokeDasharray="4 4"
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={x1}
+              y1={yl1}
+              x2={x2}
+              y2={yl2}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.7 : Math.max(1.4, strokeWidth)}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <text
+              x={x2 - 4}
+              y={yu2 - 6}
+              textAnchor="end"
+              fill={strokeColor}
+              fontSize="9.5"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="700"
+            >
+              {`Reg ±2σ · R=${reg.pearsonR.toFixed(2)}`}
+            </text>
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+            </>
+          )}
         </g>
       );
     }
@@ -2774,97 +2954,114 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const mid1Y = (a.y + flatY) * 0.5;
       const mid2Y = (b.y + flatY) * 0.5;
       return (
-        <g key={ann.id} className={interactiveCls}>
-          <polygon
-            points={`${a.x},${a.y} ${b.x},${b.y} ${b.x},${flatY} ${a.x},${flatY}`}
-            fill={strokeColor}
-            fillOpacity={isSelected ? 0.16 : 0.09}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={a.x}
-            y1={mid1Y}
-            x2={b.x}
-            y2={mid2Y}
-            stroke={strokeColor}
-            strokeOpacity={0.45}
-            strokeWidth={1}
-            strokeDasharray="4 4"
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
-          />
-          <line
-            x1={a.x}
-            y1={flatY}
-            x2={b.x}
-            y2={flatY}
-            stroke="transparent"
-            strokeWidth={10}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
-          />
-          <line
-            x1={a.x}
-            y1={flatY}
-            x2={b.x}
-            y2={flatY}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
-            strokeDasharray={dashArray}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
-          />
-          {ann.label && (
-            <text
-              x={midX}
-              y={Math.min(a.y, b.y, flatY) - 8}
-              textAnchor="middle"
+        <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
+          <g opacity={annOpacity}>
+            <polygon
+              points={`${a.x},${a.y} ${b.x},${b.y} ${b.x},${flatY} ${a.x},${flatY}`}
               fill={strokeColor}
-              fontSize="11"
-              fontWeight="700"
-            >
-              {ann.label}
-            </text>
+              fillOpacity={isSelected ? 0.16 : 0.09}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={a.x}
+              y1={mid1Y}
+              x2={b.x}
+              y2={mid2Y}
+              stroke={strokeColor}
+              strokeOpacity={0.45}
+              strokeWidth={1}
+              strokeDasharray="4 4"
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={a.x}
+              y1={a.y}
+              x2={b.x}
+              y2={b.y}
+              stroke="transparent"
+              strokeWidth={12}
+              pointerEvents="stroke"
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={a.x}
+              y1={a.y}
+              x2={b.x}
+              y2={b.y}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+            />
+            <line
+              x1={a.x}
+              y1={flatY}
+              x2={b.x}
+              y2={flatY}
+              stroke="transparent"
+              strokeWidth={12}
+              pointerEvents="stroke"
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
+            />
+            <line
+              x1={a.x}
+              y1={flatY}
+              x2={b.x}
+              y2={flatY}
+              stroke={strokeColor}
+              strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+              strokeDasharray={dashArray}
+              onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
+            />
+            {ann.label && (
+              <text
+                x={midX}
+                y={Math.min(a.y, b.y, flatY) - 8}
+                textAnchor="middle"
+                fill={strokeColor}
+                fontSize="11"
+                fontWeight="700"
+              >
+                {ann.label}
+              </text>
+            )}
+          </g>
+          {showHandles && (
+            <>
+              <circle
+                cx={a.x}
+                cy={a.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+              />
+              <circle
+                cx={b.x}
+                cy={b.y}
+                r={isSelected ? 5.2 : 3.5}
+                fill="#FFFFFF"
+                stroke={strokeColor}
+                strokeWidth={1.8}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+              />
+              <circle
+                cx={midX}
+                cy={flatY}
+                r={isSelected ? 5 : 3.4}
+                fill={strokeColor}
+                stroke="#FFFFFF"
+                strokeWidth={1.5}
+                className={
+                  !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                    ? 'cursor-ns-resize'
+                    : undefined
+                }
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
+              />
+            </>
           )}
-          <circle
-            cx={a.x}
-            cy={a.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
-          />
-          <circle
-            cx={b.x}
-            cy={b.y}
-            r={isSelected ? 5 : 3.5}
-            fill="#FFFFFF"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
-          />
-          <circle
-            cx={midX}
-            cy={flatY}
-            r={isSelected ? 4.8 : 3.4}
-            fill={strokeColor}
-            stroke="#FFFFFF"
-            strokeWidth={1.5}
-            className={
-              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
-                ? 'cursor-ns-resize'
-                : undefined
-            }
-            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
-          />
         </g>
       );
     }
@@ -2953,196 +3150,265 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         </div>
       )}
 
-      {/* Floating Drawing Edit Toolbar when an annotation is selected */}
-      {selectedAnnotation && selectedAnchorPos && activeTool === 'CROSSHAIR' && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-          style={{
-            left: `${Math.max(
-              10,
-              Math.min(selectedAnchorPos.x - 190, Math.max(svgWidth - 430, 12))
-            )}px`,
-            top: `${Math.max(
-              10,
-              Math.min(selectedAnchorPos.y - 48, Math.max(svgHeight - 54, 10))
-            )}px`,
-          }}
-          className={`pointer-events-auto absolute z-30 flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1.5 shadow-xl ${
-            isDark
-              ? 'border-slate-700 bg-[#151a24]/95 text-slate-100'
-              : 'border-slate-200 bg-white/95 text-slate-800'
-          }`}
-        >
-          {/* Color Swatches */}
-          <div className="flex items-center gap-1 pr-1">
-            {swatches.map((s) => {
-              const active =
-                (selectedAnnotation.color ?? '#2563EB').toLowerCase() ===
-                s.hex.toLowerCase();
-              return (
-                <button
-                  key={s.label}
-                  type="button"
-                  title={s.label}
-                  aria-label={`Color ${s.label}`}
-                  onClick={() =>
-                    onUpdateAnnotation(selectedAnnotation.id, { color: s.hex })
-                  }
-                  style={{ backgroundColor: s.hex }}
-                  className={`h-4 w-4 rounded-full border transition-transform ${
-                    active
-                      ? 'scale-110 ring-2 ring-[#f97316] ring-offset-1'
-                      : 'border-slate-400/50 hover:scale-110'
-                  }`}
+      {/* Floating Properties Toolbar when a drawing is selected */}
+      {selectedAnnotation && selectedAnchorPos && activeTool === 'CROSSHAIR' && (() => {
+        const activeColor = selectedAnnotation.color ?? '#2563EB';
+        const opacityPct = Math.round(
+          Math.max(0.1, Math.min(1, selectedAnnotation.opacity ?? 1)) * 100
+        );
+        const placeBelow = selectedAnchorPos.y < 68;
+        const toolbarTop = placeBelow
+          ? Math.min(selectedAnchorPos.y + 18, Math.max(svgHeight - 54, 10))
+          : Math.max(10, Math.min(selectedAnchorPos.y - 50, Math.max(svgHeight - 54, 10)));
+
+        return (
+          <div
+            data-drawing-toolbar="true"
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{
+              left: `${Math.max(
+                10,
+                Math.min(selectedAnchorPos.x - 195, Math.max(svgWidth - 460, 12))
+              )}px`,
+              top: `${toolbarTop}px`,
+            }}
+            className={`pointer-events-auto absolute z-30 flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1.5 shadow-xl ${
+              isDark
+                ? 'border-slate-700 bg-[#151a24]/95 text-slate-100'
+                : 'border-slate-200 bg-white/95 text-slate-800'
+            }`}
+          >
+            {/* Color Picker Popup Trigger (Color Swatches Grid + Opacity Slider %) */}
+            <div data-color-picker-area="true" className="relative">
+              <button
+                type="button"
+                title={`Color & Opacity (${opacityPct}%)`}
+                aria-label="Color and Opacity picker"
+                aria-expanded={colorPickerOpen}
+                onClick={() => setColorPickerOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                  colorPickerOpen
+                    ? 'border-[#f97316] bg-[#f97316]/10'
+                    : isDark
+                    ? 'border-slate-700 bg-[#0d1117] text-slate-200 hover:border-slate-500'
+                    : 'border-slate-300 bg-slate-50 text-slate-700 hover:border-slate-400'
+                }`}
+              >
+                <span
+                  style={{ backgroundColor: activeColor, opacity: opacityPct / 100 }}
+                  className="h-3.5 w-3.5 rounded-sm border border-slate-400/60"
                 />
-              );
-            })}
-          </div>
+                <span className="font-mono text-[10px]">{opacityPct}%</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
 
-          <span
-            className={`h-4 w-px ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`}
-          />
-
-          {/* Thickness 1px-4px */}
-          <div className="flex items-center gap-0.5">
-            {([1, 2, 3, 4] as const).map((w) => {
-              const active = (selectedAnnotation.lineWidth ?? 2) === w;
-              return (
-                <button
-                  key={w}
-                  type="button"
-                  title={`${w}px thickness`}
-                  onClick={() =>
-                    onUpdateAnnotation(selectedAnnotation.id, { lineWidth: w })
-                  }
-                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold transition-colors ${
-                    active
-                      ? 'bg-[#f97316] text-white'
-                      : isDark
-                      ? 'text-slate-300 hover:bg-[#1e2532]'
-                      : 'text-slate-600 hover:bg-slate-100'
+              {colorPickerOpen && (
+                <div
+                  data-color-picker-area="true"
+                  className={`absolute left-0 z-40 w-[216px] rounded-lg border p-2.5 shadow-2xl ${
+                    placeBelow ? 'top-full mt-1.5' : 'top-full mt-1.5'
+                  } ${
+                    isDark
+                      ? 'border-slate-700 bg-[#151a24] text-slate-200'
+                      : 'border-slate-200 bg-white text-slate-800'
                   }`}
                 >
-                  {w}px
-                </button>
-              );
-            })}
-          </div>
+                  <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Line Color
+                  </div>
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {COLOR_GRID_SWATCHES.map((s) => {
+                      const active = activeColor.toLowerCase() === s.hex.toLowerCase();
+                      return (
+                        <button
+                          key={s.label}
+                          type="button"
+                          title={s.label}
+                          aria-label={`Color ${s.label}`}
+                          onClick={() =>
+                            onUpdateAnnotation(selectedAnnotation.id, { color: s.hex })
+                          }
+                          style={{ backgroundColor: s.hex }}
+                          className={`h-6 w-6 rounded border transition-transform ${
+                            active
+                              ? 'scale-110 ring-2 ring-[#f97316] ring-offset-1'
+                              : 'border-slate-500/40 hover:scale-105'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
 
-          <span
-            className={`h-4 w-px ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`}
-          />
+                  <div className="mt-2.5 border-t border-slate-700/40 pt-2">
+                    <div className="mb-1 flex items-center justify-between text-[10px] font-semibold">
+                      <span className="text-slate-400">Opacity</span>
+                      <span className="font-mono">{opacityPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      step={5}
+                      value={opacityPct}
+                      aria-label="Drawing opacity percentage"
+                      onChange={(e) =>
+                        onUpdateAnnotation(selectedAnnotation.id, {
+                          opacity: Number(e.target.value) / 100,
+                        })
+                      }
+                      className="h-1.5 w-full cursor-pointer accent-[#f97316]"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
 
-          {/* Line Style: Solid / Dashed / Dotted */}
-          <div className="flex items-center gap-0.5">
-            {(
-              [
-                ['solid', 'Solid'],
-                ['dashed', 'Dash'],
-                ['dotted', 'Dot'],
-              ] as const
-            ).map(([st, lbl]) => {
-              const active = (selectedAnnotation.lineStyle ?? 'solid') === st;
-              return (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() =>
-                    onUpdateAnnotation(selectedAnnotation.id, { lineStyle: st })
-                  }
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
-                    active
-                      ? 'bg-[#2563EB] text-white'
-                      : isDark
-                      ? 'text-slate-300 hover:bg-[#1e2532]'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              );
-            })}
-          </div>
+            <span
+              className={`h-4 w-px ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`}
+            />
 
-          <span
-            className={`h-4 w-px ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`}
-          />
+            {/* Line Width 1px-4px */}
+            <div className="flex items-center gap-0.5">
+              {([1, 2, 3, 4] as const).map((w) => {
+                const active = (selectedAnnotation.lineWidth ?? 2) === w;
+                return (
+                  <button
+                    key={w}
+                    type="button"
+                    title={`${w}px line width`}
+                    onClick={() =>
+                      onUpdateAnnotation(selectedAnnotation.id, { lineWidth: w })
+                    }
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold transition-colors ${
+                      active
+                        ? 'bg-[#f97316] text-white'
+                        : isDark
+                        ? 'text-slate-300 hover:bg-[#1e2532]'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {w}px
+                  </button>
+                );
+              })}
+            </div>
 
-          {/* Label Input */}
-          <input
-            type="text"
-            value={
-              selectedAnnotation.kind === 'TEXT'
-                ? selectedAnnotation.label ?? selectedAnnotation.text
-                : selectedAnnotation.label ?? ''
-            }
-            onChange={(e) =>
-              onUpdateAnnotation(
-                selectedAnnotation.id,
+            <span
+              className={`h-4 w-px ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`}
+            />
+
+            {/* Line Style: Solid / Dashed / Dotted */}
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  ['solid', 'Solid'],
+                  ['dashed', 'Dashed'],
+                  ['dotted', 'Dotted'],
+                ] as const
+              ).map(([st, lbl]) => {
+                const active = (selectedAnnotation.lineStyle ?? 'solid') === st;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    title={`${lbl} line style`}
+                    onClick={() =>
+                      onUpdateAnnotation(selectedAnnotation.id, { lineStyle: st })
+                    }
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                      active
+                        ? 'bg-[#2563EB] text-white'
+                        : isDark
+                        ? 'text-slate-300 hover:bg-[#1e2532]'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                );
+              })}
+            </div>
+
+            <span
+              className={`h-4 w-px ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`}
+            />
+
+            {/* Label Input */}
+            <input
+              type="text"
+              value={
                 selectedAnnotation.kind === 'TEXT'
-                  ? { label: e.target.value, text: e.target.value }
-                  : { label: e.target.value }
-              )
-            }
-            placeholder="Label..."
-            className={`w-24 rounded border px-1.5 py-0.5 text-[11px] focus:outline-none ${
-              isDark
-                ? 'border-slate-700 bg-[#0d1117] text-slate-100 focus:border-[#f97316]'
-                : 'border-slate-300 bg-white text-slate-900 focus:border-[#f97316]'
-            }`}
-          />
+                  ? selectedAnnotation.label ?? selectedAnnotation.text
+                  : selectedAnnotation.label ?? ''
+              }
+              onChange={(e) =>
+                onUpdateAnnotation(
+                  selectedAnnotation.id,
+                  selectedAnnotation.kind === 'TEXT'
+                    ? { label: e.target.value, text: e.target.value }
+                    : { label: e.target.value }
+                )
+              }
+              placeholder="Label..."
+              className={`w-20 rounded border px-1.5 py-0.5 text-[11px] focus:outline-none ${
+                isDark
+                  ? 'border-slate-700 bg-[#0d1117] text-slate-100 focus:border-[#f97316]'
+                  : 'border-slate-300 bg-white text-slate-900 focus:border-[#f97316]'
+              }`}
+            />
 
-          {/* Lock / Clone / Delete */}
-          <button
-            type="button"
-            title={selectedAnnotation.locked ? 'Unlock drawing' : 'Lock drawing'}
-            aria-label={selectedAnnotation.locked ? 'Unlock drawing' : 'Lock drawing'}
-            onClick={() =>
-              onUpdateAnnotation(selectedAnnotation.id, {
-                locked: !selectedAnnotation.locked,
-              })
-            }
-            className={`rounded p-1 transition-colors ${
-              selectedAnnotation.locked
-                ? 'bg-amber-500/20 text-amber-500'
-                : isDark
-                ? 'text-slate-300 hover:bg-[#1e2532]'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            {selectedAnnotation.locked ? (
-              <Lock className="h-3.5 w-3.5" />
-            ) : (
-              <Unlock className="h-3.5 w-3.5" />
-            )}
-          </button>
+            {/* Lock / Clone / Delete */}
+            <button
+              type="button"
+              title={selectedAnnotation.locked ? 'Unlock drawing' : 'Lock drawing'}
+              aria-label={selectedAnnotation.locked ? 'Unlock drawing' : 'Lock drawing'}
+              onClick={() =>
+                onUpdateAnnotation(selectedAnnotation.id, {
+                  locked: !selectedAnnotation.locked,
+                })
+              }
+              className={`rounded p-1 transition-colors ${
+                selectedAnnotation.locked
+                  ? 'bg-amber-500/20 text-amber-500'
+                  : isDark
+                  ? 'text-slate-300 hover:bg-[#1e2532]'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {selectedAnnotation.locked ? (
+                <Lock className="h-3.5 w-3.5" />
+              ) : (
+                <Unlock className="h-3.5 w-3.5" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            title="Clone drawing"
-            aria-label="Clone drawing"
-            onClick={() => onCloneAnnotation(selectedAnnotation.id)}
-            className={`rounded p-1 transition-colors ${
-              isDark
-                ? 'text-slate-300 hover:bg-[#1e2532]'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Copy className="h-3.5 w-3.5" />
-          </button>
+            <button
+              type="button"
+              title="Clone drawing"
+              aria-label="Clone drawing"
+              onClick={() => onCloneAnnotation(selectedAnnotation.id)}
+              className={`rounded p-1 transition-colors ${
+                isDark
+                  ? 'text-slate-300 hover:bg-[#1e2532]'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </button>
 
-          <button
-            type="button"
-            title="Delete drawing"
-            aria-label="Delete drawing"
-            onClick={() => onDeleteAnnotation(selectedAnnotation.id)}
-            className="rounded p-1 text-rose-500 transition-colors hover:bg-rose-500/15"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              title="Delete drawing"
+              aria-label="Delete drawing"
+              onClick={() => onDeleteAnnotation(selectedAnnotation.id)}
+              className="rounded p-1 text-rose-500 transition-colors hover:bg-rose-500/15"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Inline Text Note Input Popover */}
       {textDraft && (

@@ -36,13 +36,15 @@ import {
   DRAWING_SHORTCUT_MAP,
   QUICK_TIMEFRAMES,
   formatIndicatorLabel,
+  loadPersistedChartAnnotationsMap,
   loadPinnedTimeframes,
   loadSavedChartTimeframe,
   mergeScannerIndicatorsIntoPane,
+  persistChartAnnotationsMap,
   persistChartTimeframe,
   persistPinnedTimeframes,
 } from '../utils/chartEngine';
-import { DrawingTool, DrawingToolbar } from './ChartDrawingOverlay';
+import { ChartAnnotation, DrawingTool, DrawingToolbar } from './ChartDrawingOverlay';
 import { ChartPane, ChartPaneConfig } from './ChartPane';
 import { SmartTimeframeDropdown } from './SmartTimeframeDropdown';
 import { IndicatorsModal } from './IndicatorsModal';
@@ -150,6 +152,8 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
             scannerLinkedIds: [] as string[],
           };
     const secondarySymbol = symbol === 'NIFTY' ? 'BANKNIFTY' : 'NIFTY';
+    const persistedAnnotationsMap =
+      loadPersistedChartAnnotationsMap<ChartAnnotation>();
     return [
       {
         id: 'pane-1',
@@ -162,7 +166,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         scannerLinkedIds: initialMerge.scannerLinkedIds,
         showOiProfile: false,
         annotations: [],
-        annotationsByKey: {},
+        annotationsByKey: persistedAnnotationsMap,
       },
       {
         id: 'pane-2',
@@ -174,7 +178,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         indicators: cloneDefaultIndicators(),
         showOiProfile: false,
         annotations: [],
-        annotationsByKey: {},
+        annotationsByKey: persistedAnnotationsMap,
       },
       {
         id: 'pane-3',
@@ -186,7 +190,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         indicators: cloneDefaultIndicators(),
         showOiProfile: false,
         annotations: [],
-        annotationsByKey: {},
+        annotationsByKey: persistedAnnotationsMap,
       },
       {
         id: 'pane-4',
@@ -198,7 +202,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         indicators: cloneDefaultIndicators(),
         showOiProfile: false,
         annotations: [],
-        annotationsByKey: {},
+        annotationsByKey: persistedAnnotationsMap,
       },
     ];
   });
@@ -358,16 +362,34 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
 
   const handleUpdatePane = useCallback(
     (paneId: string, updater: (prev: ChartPaneConfig) => ChartPaneConfig) => {
-      setPanes((prev) =>
-        prev.map((p) => {
-          if (p.id !== paneId) return p;
-          const next = updater(p);
-          if (next.timeframe !== p.timeframe) {
-            persistChartTimeframe(next.timeframe);
-          }
-          return next;
-        })
-      );
+      setPanes((prev) => {
+        const target = prev.find((p) => p.id === paneId);
+        if (!target) return prev;
+        const next = updater(target);
+        if (next.timeframe !== target.timeframe) {
+          persistChartTimeframe(next.timeframe);
+        }
+        if (
+          next.annotationsByKey &&
+          next.annotationsByKey !== target.annotationsByKey
+        ) {
+          persistChartAnnotationsMap(next.annotationsByKey);
+          return prev.map((p) => {
+            if (p.id === paneId) return next;
+            const sharedList = p.activeAnnotationKey
+              ? next.annotationsByKey?.[p.activeAnnotationKey]
+              : undefined;
+            return sharedList
+              ? {
+                  ...p,
+                  annotationsByKey: next.annotationsByKey,
+                  annotations: sharedList,
+                }
+              : { ...p, annotationsByKey: next.annotationsByKey };
+          });
+        }
+        return prev.map((p) => (p.id === paneId ? next : p));
+      });
     },
     []
   );
