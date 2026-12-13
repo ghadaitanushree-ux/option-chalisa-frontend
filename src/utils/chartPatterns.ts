@@ -731,7 +731,29 @@ function buildRecentSwingPointsOnly(
   const { pivots } = collectAdaptivePivots(bars, recentStart, winEnd, 3);
   if (pivots.length < 2) return null;
 
-  const recentPivots = pivots.slice(-6);
+  const minBarGap = winEnd - recentStart >= 15 ? 3 : 2;
+  const spacedPivots: RawPivot[] = [];
+  for (const p of pivots) {
+    const prev = spacedPivots[spacedPivots.length - 1];
+    if (!prev) {
+      spacedPivots.push(p);
+      continue;
+    }
+    if (p.kind === prev.kind) {
+      const replace =
+        (p.kind === 'PEAK' && p.price > prev.price) ||
+        (p.kind === 'TROUGH' && p.price < prev.price);
+      if (replace) spacedPivots[spacedPivots.length - 1] = p;
+      continue;
+    }
+    if (p.index - prev.index >= minBarGap) {
+      spacedPivots.push(p);
+    }
+  }
+
+  const recentPivots = (spacedPivots.length >= 2 ? spacedPivots : pivots).slice(
+    -5
+  );
   const points: PatternSwingPoint[] = recentPivots.map((p) => {
     const exactBar = bars[p.index];
     return {
@@ -892,11 +914,44 @@ function buildClampedAutoTrendSegment(
       break;
     }
   }
-  if (pB.index - pA.index < 2) return null;
+  if (pB.index - pA.index < 3) return null;
 
-  const { a, b } = refineSwingTrendPair(bars, pA, pB, side, avgRange);
+  const snapToLocalExtreme = (pivot: RawPivot): RawPivot => {
+    const minI = Math.max(0, pivot.index - 1);
+    const maxI = Math.min(bars.length - 1, pivot.index + 1);
+    let bestIdx = pivot.index;
+    let bestPrice = side === 'HIGH' ? bars[bestIdx].high : bars[bestIdx].low;
+    for (let idx = minI; idx <= maxI; idx++) {
+      const candidate = side === 'HIGH' ? bars[idx].high : bars[idx].low;
+      if (
+        (side === 'HIGH' && candidate > bestPrice) ||
+        (side === 'LOW' && candidate < bestPrice)
+      ) {
+        bestPrice = candidate;
+        bestIdx = idx;
+      }
+    }
+    const bar = bars[bestIdx];
+    return {
+      index: bestIdx,
+      timeSec: bar.timeSec,
+      timeKey: bar.timeKey,
+      price: bestPrice,
+      kind: side === 'HIGH' ? 'PEAK' : 'TROUGH',
+    };
+  };
+
+  const refined = refineSwingTrendPair(
+    bars,
+    snapToLocalExtreme(pA),
+    snapToLocalExtreme(pB),
+    side,
+    avgRange
+  );
+  const a = refined.a;
+  const b = refined.b;
   const anchorSpan = b.index - a.index;
-  if (anchorSpan < 2) return null;
+  if (anchorSpan < 3) return null;
 
   const startBar = bars[a.index];
   const secondBar = bars[b.index];
@@ -975,7 +1030,7 @@ export function detectAutoTrendChannel(
   const peaks = pivots.filter((p) => p.kind === 'PEAK');
   const troughs = pivots.filter((p) => p.kind === 'TROUGH');
 
-  const resistance = buildClampedAutoTrendSegment(
+  let resistance = buildClampedAutoTrendSegment(
     bars,
     peaks,
     'HIGH',
@@ -985,7 +1040,7 @@ export function detectAutoTrendChannel(
     span,
     avgRange
   );
-  const support = buildClampedAutoTrendSegment(
+  let support = buildClampedAutoTrendSegment(
     bars,
     troughs,
     'LOW',
@@ -995,6 +1050,34 @@ export function detectAutoTrendChannel(
     span,
     avgRange
   );
+
+  // Reject crossed/inverted channel lines so trendlines never crisscross over candles
+  if (resistance && support) {
+    const overlapStart = Math.max(resistance.start.index, support.start.index);
+    const overlapEnd = Math.min(resistance.endIndex, support.endIndex);
+    if (overlapEnd >= overlapStart) {
+      const resAtStart =
+        resistance.start.price +
+        resistance.slopePerBar * (overlapStart - resistance.start.index);
+      const supAtStart =
+        support.start.price +
+        support.slopePerBar * (overlapStart - support.start.index);
+      const resAtEnd =
+        resistance.start.price +
+        resistance.slopePerBar * (overlapEnd - resistance.start.index);
+      const supAtEnd =
+        support.start.price +
+        support.slopePerBar * (overlapEnd - support.start.index);
+
+      if (resAtStart <= supAtStart || resAtEnd <= supAtEnd) {
+        if (resistance.endIndex >= support.endIndex) {
+          support = null;
+        } else {
+          resistance = null;
+        }
+      }
+    }
+  }
 
   if (!resistance && !support) return null;
 

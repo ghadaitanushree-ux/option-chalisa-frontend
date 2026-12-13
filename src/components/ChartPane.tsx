@@ -177,7 +177,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     null
   );
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
-  const [isLegendExpanded, setIsLegendExpanded] = useState(true);
+  const [isLegendExpanded, setIsLegendExpanded] = useState<boolean>(() =>
+    Boolean(pane.scannerLinkedIds && pane.scannerLinkedIds.length > 0)
+  );
   const [isLoadingBackend, setIsLoadingBackend] = useState(false);
   const [hoveredTimeKey, setHoveredTimeKey] = useState<string | null>(null);
   const [chartError, setChartError] = useState<string | null>(null);
@@ -188,8 +190,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const [oiLayoutTick, setOiLayoutTick] = useState(0);
   const [canvasHeight, setCanvasHeight] = useState(400);
   const [priceScaleWidth, setPriceScaleWidth] = useState(68);
-  const [showPatternOverlay, setShowPatternOverlay] = useState(true);
-  const [showTrendChannel, setShowTrendChannel] = useState(true);
+  const [showPatternOverlay, setShowPatternOverlay] = useState(false);
+  const [showTrendChannel, setShowTrendChannel] = useState(false);
 
   // Per-pane market snapshot when pane.symbol !== appSymbol
   const [externalSnapshot, setExternalSnapshot] =
@@ -228,6 +230,12 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       setEditingIndicatorId(null);
     }
   }, [isActive]);
+
+  useEffect(() => {
+    if (pane.scannerLinkedIds && pane.scannerLinkedIds.length > 0) {
+      setIsLegendExpanded(true);
+    }
+  }, [pane.scannerLinkedIds]);
 
   const usesAppMarket = pane.symbol.toUpperCase() === appSymbol.toUpperCase();
 
@@ -963,7 +971,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         rightPriceScale: {
           scaleMargins: {
             top: 0.08,
-            bottom: hasVisibleRsi ? 0.32 : showVolume ? 0.22 : 0.08,
+            bottom: hasVisibleRsi ? 0.32 : showVolume ? 0.18 : 0.08,
           },
         },
         timeScale: {
@@ -982,7 +990,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       chart.priceScale('volume').applyOptions({
         scaleMargins: hasVisibleRsi
           ? { top: 0.68, bottom: 0.22 }
-          : { top: 0.78, bottom: 0 },
+          : { top: 0.82, bottom: 0 },
       });
 
       if (hasVisibleRsi) {

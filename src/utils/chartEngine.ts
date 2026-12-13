@@ -217,7 +217,7 @@ export const DEFAULT_PANE_INDICATORS: ChartIndicatorConfig[] = [
     source: 'close',
     color: '#F59E0B',
     lineWidth: 1,
-    visible: true,
+    visible: false,
   },
   {
     id: 'ind-ema-20',
@@ -226,7 +226,7 @@ export const DEFAULT_PANE_INDICATORS: ChartIndicatorConfig[] = [
     source: 'close',
     color: '#2563EB',
     lineWidth: 2,
-    visible: true,
+    visible: false,
   },
   {
     id: 'ind-ema-200',
@@ -235,7 +235,7 @@ export const DEFAULT_PANE_INDICATORS: ChartIndicatorConfig[] = [
     source: 'close',
     color: '#9333EA',
     lineWidth: 2,
-    visible: true,
+    visible: false,
   },
   {
     id: 'ind-vol',

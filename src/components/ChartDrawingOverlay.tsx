@@ -477,6 +477,8 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           : { logical, price: rawPrice };
       }
 
+      let targetIdx = roundedIdx;
+      let targetBar = bar;
       const candidates = [bar.high, bar.low, bar.open, bar.close];
       let best = candidates[0];
       let bestDist = Math.abs(rawPrice - best);
@@ -488,11 +490,28 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         }
       }
 
+      // If a direct ±1 neighbor candle has a local swing high/low closer to pointer, snap cleanly to that pivot wick
+      for (let offset = -1; offset <= 1; offset += 2) {
+        const nIdx = roundedIdx + offset;
+        if (nIdx < 0 || nIdx >= bars.length) continue;
+        const nBar = bars[nIdx];
+        const extremes = [nBar.high, nBar.low];
+        for (const ext of extremes) {
+          const d = Math.abs(rawPrice - ext);
+          if (d < bestDist * 0.72) {
+            best = ext;
+            bestDist = d;
+            targetIdx = nIdx;
+            targetBar = nBar;
+          }
+        }
+      }
+
       return {
-        logical: roundedIdx,
+        logical: targetIdx,
         price: best,
-        timeSec: bar.timeSec,
-        timeKey: bar.timeKey,
+        timeSec: targetBar.timeSec,
+        timeKey: targetBar.timeKey,
       };
     },
     [bars]
@@ -1585,6 +1604,34 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         }`}
       >
         {visibleItems.map((ann) => renderAnnotation(ann))}
+        {!hideDrawings &&
+          activeTool !== 'CROSSHAIR' &&
+          magnetEnabled &&
+          hoverAnchor &&
+          !dragState &&
+          (() => {
+            const snapPos = anchorToPixel(hoverAnchor);
+            if (!snapPos) return null;
+            return (
+              <g className="pointer-events-none">
+                <circle
+                  cx={snapPos.x}
+                  cy={snapPos.y}
+                  r={5.5}
+                  fill="none"
+                  stroke="#f97316"
+                  strokeWidth={1.3}
+                  strokeOpacity={0.85}
+                />
+                <circle
+                  cx={snapPos.x}
+                  cy={snapPos.y}
+                  r={2.1}
+                  fill="#f97316"
+                />
+              </g>
+            );
+          })()}
       </svg>
 
       {/* Active Drawing Hint */}

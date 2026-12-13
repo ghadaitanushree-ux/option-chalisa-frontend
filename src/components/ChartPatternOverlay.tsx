@@ -443,7 +443,7 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
             )} ${supportLine.x2.toFixed(1)},${supportLine.y2.toFixed(
               1
             )} ${supportLine.x1.toFixed(1)},${supportLine.y1.toFixed(1)}`}
-            fill={isDark ? 'rgba(56, 189, 248, 0.055)' : 'rgba(37, 99, 235, 0.045)'}
+            fill={isDark ? 'rgba(56, 189, 248, 0.035)' : 'rgba(37, 99, 235, 0.03)'}
           />
         )}
 
@@ -456,7 +456,7 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
               x2={resistanceLine.x2}
               y2={resistanceLine.y2}
               stroke={haloStroke}
-              strokeWidth={3}
+              strokeWidth={2.4}
               strokeDasharray="5 3"
             />
             <line
@@ -466,24 +466,24 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
               y2={resistanceLine.y2}
               stroke="#F23645"
               strokeOpacity={0.82}
-              strokeWidth={1.55}
+              strokeWidth={1.35}
               strokeDasharray="5 3"
             />
             <circle
               cx={resistanceLine.x1}
               cy={resistanceLine.y1}
-              r={3}
+              r={2.8}
               fill="#F23645"
               stroke={isDark ? '#0d1117' : '#ffffff'}
-              strokeWidth={1.2}
+              strokeWidth={1.1}
             />
             <circle
               cx={resistanceLine.anchor2X}
               cy={resistanceLine.anchor2Y}
-              r={3}
+              r={2.8}
               fill="#F23645"
               stroke={isDark ? '#0d1117' : '#ffffff'}
-              strokeWidth={1.2}
+              strokeWidth={1.1}
             />
           </g>
         )}
@@ -497,7 +497,7 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
               x2={supportLine.x2}
               y2={supportLine.y2}
               stroke={haloStroke}
-              strokeWidth={3}
+              strokeWidth={2.4}
               strokeDasharray="5 3"
             />
             <line
@@ -507,24 +507,24 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
               y2={supportLine.y2}
               stroke="#089981"
               strokeOpacity={0.85}
-              strokeWidth={1.55}
+              strokeWidth={1.35}
               strokeDasharray="5 3"
             />
             <circle
               cx={supportLine.x1}
               cy={supportLine.y1}
-              r={3}
+              r={2.8}
               fill="#089981"
               stroke={isDark ? '#0d1117' : '#ffffff'}
-              strokeWidth={1.2}
+              strokeWidth={1.1}
             />
             <circle
               cx={supportLine.anchor2X}
               cy={supportLine.anchor2Y}
-              r={3}
+              r={2.8}
               fill="#089981"
               stroke={isDark ? '#0d1117' : '#ffffff'}
-              strokeWidth={1.2}
+              strokeWidth={1.1}
             />
           </g>
         )}
@@ -538,7 +538,7 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
               x2={neckEndX}
               y2={neckY}
               stroke={haloStroke}
-              strokeWidth={3.5}
+              strokeWidth={2.8}
               strokeDasharray="5 3"
             />
             <line
@@ -547,7 +547,7 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
               x2={neckEndX}
               y2={neckY}
               stroke={necklineStroke}
-              strokeWidth={1.85}
+              strokeWidth={1.6}
               strokeDasharray="5 3"
             />
           </>
@@ -559,7 +559,7 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
             <polyline
               fill="none"
               stroke={haloStroke}
-              strokeWidth={isWM ? 4.2 : 3.2}
+              strokeWidth={isWM ? 3.2 : 2.5}
               strokeLinecap="round"
               strokeLinejoin="round"
               points={polylinePoints}
@@ -567,7 +567,7 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
             <polyline
               fill="none"
               stroke={swingStroke}
-              strokeWidth={isWM ? 2.25 : 1.65}
+              strokeWidth={isWM ? 1.85 : 1.35}
               strokeLinecap="round"
               strokeLinejoin="round"
               points={polylinePoints}
@@ -600,7 +600,7 @@ export const ChartPatternOverlay: React.FC<ChartPatternOverlayProps> = ({
             }
 
             const collides = placedLabels.some(
-              (p) => Math.abs(labelX - p.x) < 42 && Math.abs(labelY - p.y) < 13
+              (p) => Math.abs(labelX - p.x) < 48 && Math.abs(labelY - p.y) < 16
             );
             const showLabel = Boolean(pt.label) && (isWM || !collides);
             if (showLabel) {
