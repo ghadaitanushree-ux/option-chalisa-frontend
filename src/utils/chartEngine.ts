@@ -1150,3 +1150,277 @@ export async function fetchBackendSymbolSnapshot(
     return null;
   }
 }
+
+export type DrawingTool =
+  | 'CROSSHAIR'
+  | 'TRENDLINE'
+  | 'RAY'
+  | 'INFO_LINE'
+  | 'EXTENDED_LINE'
+  | 'TREND_ANGLE'
+  | 'HORIZONTAL'
+  | 'HORIZONTAL_RAY'
+  | 'VERTICAL'
+  | 'CROSS_LINE'
+  | 'CHANNEL'
+  | 'REGRESSION_TREND'
+  | 'FLAT_CHANNEL'
+  | 'RECTANGLE'
+  | 'MEASURE'
+  | 'BRUSH'
+  | 'TEXT'
+  | 'FIB';
+
+export type DrawingToolCategory = 'LINES' | 'CHANNELS';
+
+export interface DrawingSubToolMeta {
+  id: DrawingTool;
+  label: string;
+  category: DrawingToolCategory;
+  shortcut?: string;
+  hint: string;
+}
+
+export const DRAWING_LINE_CHANNEL_GROUPS: {
+  category: DrawingToolCategory;
+  items: DrawingSubToolMeta[];
+}[] = [
+  {
+    category: 'LINES',
+    items: [
+      {
+        id: 'TRENDLINE',
+        label: 'Trend Line',
+        category: 'LINES',
+        shortcut: 'Alt + T',
+        hint: 'Click start & end points for Trend Line',
+      },
+      {
+        id: 'RAY',
+        label: 'Ray',
+        category: 'LINES',
+        hint: 'Click start point & direction for Ray',
+      },
+      {
+        id: 'INFO_LINE',
+        label: 'Info Line',
+        category: 'LINES',
+        hint: 'Click two points for Info Line (price, % & bars)',
+      },
+      {
+        id: 'EXTENDED_LINE',
+        label: 'Extended Line',
+        category: 'LINES',
+        hint: 'Click two points for Extended Line',
+      },
+      {
+        id: 'TREND_ANGLE',
+        label: 'Trend Angle',
+        category: 'LINES',
+        hint: 'Click two points to measure Trend Angle',
+      },
+      {
+        id: 'HORIZONTAL',
+        label: 'Horizontal Line',
+        category: 'LINES',
+        shortcut: 'Alt + H',
+        hint: 'Click chart to place Horizontal Line',
+      },
+      {
+        id: 'HORIZONTAL_RAY',
+        label: 'Horizontal Ray',
+        category: 'LINES',
+        shortcut: 'Alt + J',
+        hint: 'Click start point for Horizontal Ray',
+      },
+      {
+        id: 'VERTICAL',
+        label: 'Vertical Line',
+        category: 'LINES',
+        shortcut: 'Alt + V',
+        hint: 'Click candle to place Vertical Line',
+      },
+      {
+        id: 'CROSS_LINE',
+        label: 'Cross Line',
+        category: 'LINES',
+        shortcut: 'Alt + C',
+        hint: 'Click chart to place Cross Line',
+      },
+    ],
+  },
+  {
+    category: 'CHANNELS',
+    items: [
+      {
+        id: 'CHANNEL',
+        label: 'Parallel Channel',
+        category: 'CHANNELS',
+        hint: 'Click two points to create Parallel Channel',
+      },
+      {
+        id: 'REGRESSION_TREND',
+        label: 'Regression Trend',
+        category: 'CHANNELS',
+        hint: 'Click start & end candles for Regression Trend',
+      },
+      {
+        id: 'FLAT_CHANNEL',
+        label: 'Flat Top/Bottom',
+        category: 'CHANNELS',
+        hint: 'Click two points for Flat Top/Bottom channel',
+      },
+    ],
+  },
+];
+
+export const ALL_LINE_CHANNEL_TOOLS: DrawingSubToolMeta[] =
+  DRAWING_LINE_CHANNEL_GROUPS.flatMap((g) => g.items);
+
+export const DRAWING_SHORTCUT_MAP: Record<string, DrawingTool> = {
+  t: 'TRENDLINE',
+  h: 'HORIZONTAL',
+  j: 'HORIZONTAL_RAY',
+  v: 'VERTICAL',
+  c: 'CROSS_LINE',
+};
+
+export function isLineOrChannelTool(tool: DrawingTool): boolean {
+  return ALL_LINE_CHANNEL_TOOLS.some((item) => item.id === tool);
+}
+
+export interface LinearRegressionChannelResult {
+  startIdx: number;
+  endIdx: number;
+  startMidPrice: number;
+  endMidPrice: number;
+  bandOffset: number;
+  pearsonR: number;
+}
+
+export function computeLinearRegressionChannel(
+  startLogical: number,
+  endLogical: number,
+  fallbackStartPrice: number,
+  fallbackEndPrice: number,
+  bars: CandleBar[]
+): LinearRegressionChannelResult {
+  if (bars.length === 0) {
+    return {
+      startIdx: Math.round(startLogical),
+      endIdx: Math.round(endLogical),
+      startMidPrice: fallbackStartPrice,
+      endMidPrice: fallbackEndPrice,
+      bandOffset: Math.max(Math.abs(fallbackStartPrice) * 0.015, 1),
+      pearsonR: 0,
+    };
+  }
+
+  const rawMin = Math.min(Math.round(startLogical), Math.round(endLogical));
+  const rawMax = Math.max(Math.round(startLogical), Math.round(endLogical));
+  const startIdx = Math.max(0, Math.min(bars.length - 1, rawMin));
+  const endIdx = Math.max(0, Math.min(bars.length - 1, rawMax));
+  const count = endIdx - startIdx + 1;
+
+  if (count < 2) {
+    const bar = bars[startIdx];
+    return {
+      startIdx,
+      endIdx,
+      startMidPrice: fallbackStartPrice,
+      endMidPrice: fallbackEndPrice,
+      bandOffset: Math.max((bar.high - bar.low) * 1.2, bar.close * 0.01, 0.5),
+      pearsonR: 0,
+    };
+  }
+
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = startIdx; i <= endIdx; i++) {
+    sumX += i - startIdx;
+    sumY += bars[i].close;
+  }
+  const meanX = sumX / count;
+  const meanY = sumY / count;
+
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (let i = startIdx; i <= endIdx; i++) {
+    const dx = i - startIdx - meanX;
+    const dy = bars[i].close - meanY;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+  }
+
+  const slope = sxx > 0 ? sxy / sxx : 0;
+  const intercept = meanY - slope * meanX;
+  const pearsonR = sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : 0;
+
+  let sqErr = 0;
+  let maxDeviation = 0;
+  for (let i = startIdx; i <= endIdx; i++) {
+    const x = i - startIdx;
+    const fitted = intercept + slope * x;
+    const closeErr = bars[i].close - fitted;
+    sqErr += closeErr * closeErr;
+    maxDeviation = Math.max(
+      maxDeviation,
+      Math.abs(bars[i].high - fitted),
+      Math.abs(fitted - bars[i].low)
+    );
+  }
+  const stdDev = Math.sqrt(sqErr / count);
+  const bandOffset = Math.max(stdDev * 2, maxDeviation * 0.85, meanY * 0.004, 0.5);
+
+  const startMidPrice = intercept;
+  const endMidPrice = intercept + slope * (endIdx - startIdx);
+
+  return {
+    startIdx,
+    endIdx,
+    startMidPrice,
+    endMidPrice,
+    bandOffset,
+    pearsonR,
+  };
+}
+
+export function computeAutoFlatChannelPrice(
+  p1Logical: number,
+  p1Price: number,
+  p2Logical: number,
+  p2Price: number,
+  bars: CandleBar[]
+): number {
+  const refPrice = Math.max((Math.abs(p1Price) + Math.abs(p2Price)) * 0.5, 1);
+  if (bars.length === 0) {
+    return Number((Math.max(p1Price, p2Price) + refPrice * 0.02).toFixed(2));
+  }
+
+  const i1 = Math.max(0, Math.min(bars.length - 1, Math.round(Math.min(p1Logical, p2Logical))));
+  const i2 = Math.max(0, Math.min(bars.length - 1, Math.round(Math.max(p1Logical, p2Logical))));
+  const span = Math.max(Math.abs(p2Logical - p1Logical), 1e-6);
+
+  let maxHigh = bars[i1].high;
+  let minLow = bars[i1].low;
+  let maxAbove = 0;
+  let maxBelow = 0;
+
+  for (let i = i1; i <= i2; i++) {
+    if (bars[i].high > maxHigh) maxHigh = bars[i].high;
+    if (bars[i].low < minLow) minLow = bars[i].low;
+    const t = p2Logical === p1Logical ? 0 : (i - p1Logical) / (p2Logical - p1Logical);
+    const baseAtI = p1Price + (p2Price - p1Price) * Math.max(0, Math.min(1, t));
+    maxAbove = Math.max(maxAbove, bars[i].high - baseAtI);
+    maxBelow = Math.max(maxBelow, baseAtI - bars[i].low);
+  }
+
+  if (span < 1) {
+    return Number((Math.max(p1Price, p2Price) + refPrice * 0.02).toFixed(2));
+  }
+
+  return Number((maxAbove >= maxBelow ? maxHigh : minLow).toFixed(2));
+}
+

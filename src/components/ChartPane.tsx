@@ -2218,11 +2218,22 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             let cloned: ChartAnnotation;
             if (src.kind === 'HORIZONTAL') {
               cloned = { ...src, id: cloneId, price: Number((src.price * 1.002).toFixed(2)) };
-            } else if (src.kind === 'TEXT') {
+            } else if (
+              src.kind === 'TEXT' ||
+              src.kind === 'HORIZONTAL_RAY' ||
+              src.kind === 'VERTICAL' ||
+              src.kind === 'CROSS_LINE'
+            ) {
               cloned = {
                 ...src,
                 id: cloneId,
-                anchor: { logical: src.anchor.logical + 3, price: src.anchor.price },
+                anchor: {
+                  logical: src.anchor.logical + 3,
+                  price:
+                    src.kind === 'VERTICAL'
+                      ? src.anchor.price
+                      : Number((src.anchor.price * 1.001).toFixed(2)),
+                },
               };
             } else if (src.kind === 'BRUSH') {
               cloned = {

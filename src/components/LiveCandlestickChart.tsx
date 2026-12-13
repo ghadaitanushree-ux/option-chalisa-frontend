@@ -33,6 +33,7 @@ import {
   ChartSelectionTarget,
   ChartThemeMode,
   DEFAULT_PANE_INDICATORS,
+  DRAWING_SHORTCUT_MAP,
   QUICK_TIMEFRAMES,
   formatIndicatorLabel,
   loadPinnedTimeframes,
@@ -235,6 +236,48 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
       );
     }, 1000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  // TradingView-style keyboard shortcuts for Lines & Channels (Alt + T/H/J/V/C) & Escape
+  useEffect(() => {
+    const codeMap: Record<string, DrawingTool> = {
+      KeyT: 'TRENDLINE',
+      KeyH: 'HORIZONTAL',
+      KeyJ: 'HORIZONTAL_RAY',
+      KeyV: 'VERTICAL',
+      KeyC: 'CROSS_LINE',
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setActiveTool((prev) => (prev !== 'CROSSHAIR' ? 'CROSSHAIR' : prev));
+        return;
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const keyLower = e.key.toLowerCase();
+        const mapped =
+          DRAWING_SHORTCUT_MAP[keyLower] ?? codeMap[e.code];
+        if (mapped) {
+          e.preventDefault();
+          setActiveTool(mapped);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
   // Sync external chartTarget (e.g. Option Chain B/S strike chart or Scanner Chart click) into active pane

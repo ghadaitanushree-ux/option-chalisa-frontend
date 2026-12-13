@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpRight,
   Copy,
   Crosshair,
   Eraser,
@@ -9,34 +8,28 @@ import {
   Lock,
   Magnet,
   Maximize2,
-  Minus,
   Pencil,
   Ruler,
   Square,
   Trash2,
-  TrendingUp,
   Type,
   Unlock,
 } from 'lucide-react';
 import { IChartApi, ISeriesApi } from 'lightweight-charts';
 import {
+  ALL_LINE_CHANNEL_TOOLS,
   CandleBar,
   CandleTimeframe,
   ChartThemeMode,
+  DRAWING_LINE_CHANNEL_GROUPS,
+  DrawingTool,
+  computeAutoFlatChannelPrice,
+  computeLinearRegressionChannel,
   getBarChartTime,
+  isLineOrChannelTool,
 } from '../utils/chartEngine';
 
-export type DrawingTool =
-  | 'CROSSHAIR'
-  | 'TRENDLINE'
-  | 'CHANNEL'
-  | 'HORIZONTAL'
-  | 'RAY'
-  | 'RECTANGLE'
-  | 'MEASURE'
-  | 'BRUSH'
-  | 'TEXT'
-  | 'FIB';
+export type { DrawingTool };
 
 export type DrawingLineStyle = 'solid' | 'dashed' | 'dotted';
 
@@ -59,9 +52,17 @@ export type ChartAnnotation = DrawingStyleProps &
   (
     | { id: string; kind: 'TRENDLINE'; p1: ChartAnchor; p2: ChartAnchor }
     | { id: string; kind: 'RAY'; p1: ChartAnchor; p2: ChartAnchor }
+    | { id: string; kind: 'INFO_LINE'; p1: ChartAnchor; p2: ChartAnchor }
+    | { id: string; kind: 'EXTENDED_LINE'; p1: ChartAnchor; p2: ChartAnchor }
+    | { id: string; kind: 'TREND_ANGLE'; p1: ChartAnchor; p2: ChartAnchor }
     | { id: string; kind: 'HORIZONTAL'; price: number }
+    | { id: string; kind: 'HORIZONTAL_RAY'; anchor: ChartAnchor }
+    | { id: string; kind: 'VERTICAL'; anchor: ChartAnchor }
+    | { id: string; kind: 'CROSS_LINE'; anchor: ChartAnchor }
     | { id: string; kind: 'RECTANGLE'; p1: ChartAnchor; p2: ChartAnchor }
     | { id: string; kind: 'CHANNEL'; p1: ChartAnchor; p2: ChartAnchor; offsetPrice: number }
+    | { id: string; kind: 'REGRESSION_TREND'; p1: ChartAnchor; p2: ChartAnchor }
+    | { id: string; kind: 'FLAT_CHANNEL'; p1: ChartAnchor; p2: ChartAnchor; flatPrice: number }
     | { id: string; kind: 'FIB'; p1: ChartAnchor; p2: ChartAnchor }
     | { id: string; kind: 'MEASURE'; p1: ChartAnchor; p2: ChartAnchor }
     | { id: string; kind: 'BRUSH'; points: ChartAnchor[] }
@@ -83,17 +84,82 @@ interface DrawingToolbarProps {
   theme?: ChartThemeMode;
 }
 
+const TrendLineIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="5" y1="19" x2="19" y2="5" />
+    <circle cx="5" cy="19" r="1.8" fill="currentColor" />
+    <circle cx="19" cy="5" r="1.8" fill="currentColor" />
+  </svg>
+);
+
+const RayIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <line x1="5" y1="19" x2="19" y2="5" />
+    <circle cx="5" cy="19" r="1.8" fill="currentColor" />
+    <circle cx="13" cy="11" r="1.5" fill="currentColor" />
+    <polyline points="15 5 19 5 19 9" />
+  </svg>
+);
+
+const InfoLineIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="4" y1="18" x2="16" y2="6" />
+    <circle cx="4" cy="18" r="1.6" fill="currentColor" />
+    <circle cx="16" cy="6" r="1.6" fill="currentColor" />
+    <rect x="12" y="13" width="9" height="6" rx="1.5" strokeWidth={1.4} />
+    <line x1="14.5" y1="16" x2="18.5" y2="16" strokeWidth={1.3} />
+  </svg>
+);
+
+const ExtendedLineIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="3" y1="21" x2="21" y2="3" />
+    <circle cx="9" cy="15" r="1.6" fill="currentColor" />
+    <circle cx="15" cy="9" r="1.6" fill="currentColor" />
+  </svg>
+);
+
+const TrendAngleIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="4" y1="18" x2="20" y2="18" strokeDasharray="2.5 2.5" />
+    <line x1="4" y1="18" x2="18" y2="6" />
+    <path d="M11 18 A7 7 0 0 0 9.4 13.4" strokeWidth={1.5} />
+    <circle cx="4" cy="18" r="1.6" fill="currentColor" />
+    <circle cx="18" cy="6" r="1.6" fill="currentColor" />
+  </svg>
+);
+
+const HorizontalLineIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="3" y1="12" x2="21" y2="12" />
+    <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+  </svg>
+);
+
+const HorizontalRayIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="6" y1="12" x2="21" y2="12" />
+    <circle cx="6" cy="12" r="1.9" fill="currentColor" />
+  </svg>
+);
+
+const VerticalLineIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="12" y1="3" x2="12" y2="21" />
+    <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+  </svg>
+);
+
+const CrossLineIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="3" y1="12" x2="21" y2="12" />
+    <line x1="12" y1="3" x2="12" y2="21" />
+    <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+  </svg>
+);
+
 const ParallelChannelIcon: React.FC<{ className?: string }> = ({ className }) => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth={1.75}
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={className}
-    aria-hidden="true"
-  >
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
     <line x1="4" y1="15" x2="18" y2="5" />
     <line x1="6" y1="20" x2="20" y2="10" />
     <circle cx="4" cy="15" r="1.4" fill="currentColor" />
@@ -101,16 +167,46 @@ const ParallelChannelIcon: React.FC<{ className?: string }> = ({ className }) =>
   </svg>
 );
 
-const TOOL_ITEMS: {
+const RegressionTrendIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.65} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="4" y1="13" x2="19" y2="4" />
+    <line x1="4" y1="17" x2="19" y2="8" strokeDasharray="2.5 2" />
+    <line x1="4" y1="21" x2="19" y2="12" />
+  </svg>
+);
+
+const FlatChannelIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className={className} aria-hidden="true">
+    <line x1="4" y1="7" x2="20" y2="7" />
+    <line x1="4" y1="18" x2="20" y2="12" />
+    <circle cx="4" cy="18" r="1.4" fill="currentColor" />
+    <circle cx="20" cy="12" r="1.4" fill="currentColor" />
+    <circle cx="12" cy="7" r="1.4" fill="currentColor" />
+  </svg>
+);
+
+const LINE_CHANNEL_ICON_MAP: Partial<
+  Record<DrawingTool, React.FC<{ className?: string }>>
+> = {
+  TRENDLINE: TrendLineIcon,
+  RAY: RayIcon,
+  INFO_LINE: InfoLineIcon,
+  EXTENDED_LINE: ExtendedLineIcon,
+  TREND_ANGLE: TrendAngleIcon,
+  HORIZONTAL: HorizontalLineIcon,
+  HORIZONTAL_RAY: HorizontalRayIcon,
+  VERTICAL: VerticalLineIcon,
+  CROSS_LINE: CrossLineIcon,
+  CHANNEL: ParallelChannelIcon,
+  REGRESSION_TREND: RegressionTrendIcon,
+  FLAT_CHANNEL: FlatChannelIcon,
+};
+
+const SECONDARY_TOOL_ITEMS: {
   id: DrawingTool;
   label: string;
   icon: React.FC<{ className?: string }>;
 }[] = [
-  { id: 'CROSSHAIR', label: 'Select / Crosshair', icon: Crosshair },
-  { id: 'TRENDLINE', label: 'Trendline', icon: TrendingUp },
-  { id: 'CHANNEL', label: 'Parallel Channel', icon: ParallelChannelIcon },
-  { id: 'HORIZONTAL', label: 'Horizontal Line (S/R)', icon: Minus },
-  { id: 'RAY', label: 'Ray', icon: ArrowUpRight },
   { id: 'RECTANGLE', label: 'Zone / Rectangle', icon: Square },
   { id: 'MEASURE', label: 'Price & Bar Measure', icon: Ruler },
   { id: 'BRUSH', label: 'Brush / Freehand', icon: Pencil },
@@ -132,18 +228,231 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
   theme = 'light',
 }) => {
   const isDark = theme === 'dark';
+  const [flyoutOpen, setFlyoutOpen] = useState(false);
+  const [lastLineTool, setLastLineTool] = useState<DrawingTool>('TRENDLINE');
+  const flyoutContainerRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const openedByHoverRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (isLineOrChannelTool(activeTool)) {
+      setLastLineTool(activeTool);
+    }
+  }, [activeTool]);
+
+  useEffect(() => {
+    if (!flyoutOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        flyoutContainerRef.current &&
+        !flyoutContainerRef.current.contains(e.target as Node)
+      ) {
+        setFlyoutOpen(false);
+        openedByHoverRef.current = false;
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFlyoutOpen(false);
+        openedByHoverRef.current = false;
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [flyoutOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const handleFlyoutEnter = () => {
+    clearCloseTimer();
+    if (!flyoutOpen) {
+      openedByHoverRef.current = true;
+      setFlyoutOpen(true);
+    }
+  };
+
+  const handleFlyoutLeave = () => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setFlyoutOpen(false);
+      openedByHoverRef.current = false;
+    }, 180);
+  };
+
+  const displayedLineTool = isLineOrChannelTool(activeTool)
+    ? activeTool
+    : lastLineTool;
+  const displayedLineMeta =
+    ALL_LINE_CHANNEL_TOOLS.find((t) => t.id === displayedLineTool) ??
+    ALL_LINE_CHANNEL_TOOLS[0];
+  const DisplayedLineIcon =
+    LINE_CHANNEL_ICON_MAP[displayedLineTool] ?? TrendLineIcon;
+  const lineGroupActive = isLineOrChannelTool(activeTool);
 
   return (
     <aside
       aria-label="Chart drawing tools"
-      className={`flex w-10 shrink-0 flex-col items-center justify-between border-r py-2 select-none ${
+      className={`relative z-[60] flex w-10 shrink-0 flex-col items-center justify-between border-r py-2 select-none ${
         isDark
           ? 'border-slate-800 bg-[#11151d] text-slate-300'
           : 'border-slate-200 bg-white text-slate-700'
       }`}
     >
       <div className="flex flex-col items-center gap-1">
-        {TOOL_ITEMS.map((item) => {
+        {/* Select / Crosshair */}
+        <button
+          type="button"
+          title="Select / Crosshair (Esc)"
+          aria-label="Select / Crosshair"
+          aria-pressed={activeTool === 'CROSSHAIR'}
+          onClick={() => {
+            setFlyoutOpen(false);
+            onSelectTool('CROSSHAIR');
+          }}
+          className={`flex h-7 w-7 items-center justify-center rounded transition-colors ${
+            activeTool === 'CROSSHAIR'
+              ? isDark
+                ? 'bg-[#f97316]/20 text-[#fb923c] ring-1 ring-[#f97316]/50'
+                : 'bg-orange-50 text-[#ea580c] ring-1 ring-orange-200'
+              : isDark
+              ? 'text-slate-300 hover:bg-[#1e2532] hover:text-white'
+              : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Crosshair className="h-[15px] w-[15px] stroke-[1.65]" />
+        </button>
+
+        {/* TradingView / Upstox Lines & Channels Flyout Sub-Menu Trigger */}
+        <div
+          ref={flyoutContainerRef}
+          onMouseEnter={handleFlyoutEnter}
+          onMouseLeave={handleFlyoutLeave}
+          className="relative flex items-center"
+        >
+          <button
+            type="button"
+            title={`${displayedLineMeta.label}${
+              displayedLineMeta.shortcut ? ` (${displayedLineMeta.shortcut})` : ''
+            } — Click or hover for Lines & Channels`}
+            aria-label="Lines and Channels tools"
+            aria-haspopup="menu"
+            aria-expanded={flyoutOpen}
+            aria-pressed={lineGroupActive}
+            onClick={() => {
+              clearCloseTimer();
+              onSelectTool(displayedLineTool);
+              if (flyoutOpen && !openedByHoverRef.current) {
+                setFlyoutOpen(false);
+              } else {
+                openedByHoverRef.current = false;
+                setFlyoutOpen(true);
+              }
+            }}
+            className={`relative flex h-7 w-7 items-center justify-center rounded transition-colors ${
+              lineGroupActive || flyoutOpen
+                ? isDark
+                  ? 'bg-[#f97316]/20 text-[#fb923c] ring-1 ring-[#f97316]/50'
+                  : 'bg-orange-50 text-[#ea580c] ring-1 ring-orange-200'
+                : isDark
+                ? 'text-slate-300 hover:bg-[#1e2532] hover:text-white'
+                : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <DisplayedLineIcon className="h-[15px] w-[15px]" />
+            <svg
+              viewBox="0 0 6 6"
+              aria-hidden="true"
+              className="absolute bottom-[2px] right-[2px] h-[5px] w-[5px] fill-current opacity-75"
+            >
+              <polygon points="6,0 6,6 0,6" />
+            </svg>
+          </button>
+
+          {flyoutOpen && (
+            <div
+              role="menu"
+              aria-label="Lines and Channels sub-tools"
+              onMouseEnter={clearCloseTimer}
+              onMouseLeave={handleFlyoutLeave}
+              className="absolute left-full top-0 z-[70] ml-1.5 w-[242px] rounded-lg border border-slate-700/85 bg-[#151a24] py-1.5 text-slate-200 shadow-2xl"
+            >
+              {DRAWING_LINE_CHANNEL_GROUPS.map((group, groupIdx) => (
+                <div key={group.category}>
+                  {groupIdx > 0 && (
+                    <div className="my-1.5 border-t border-slate-800" />
+                  )}
+                  <div className="px-3 pb-1 pt-1 text-[10px] font-bold tracking-wider text-slate-400">
+                    {group.category}
+                  </div>
+                  <div className="flex flex-col px-1">
+                    {group.items.map((item) => {
+                      const ItemIcon =
+                        LINE_CHANNEL_ICON_MAP[item.id] ?? TrendLineIcon;
+                      const selected = activeTool === item.id;
+                      const remembered =
+                        !lineGroupActive && lastLineTool === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            clearCloseTimer();
+                            setLastLineTool(item.id);
+                            onSelectTool(item.id);
+                            setFlyoutOpen(false);
+                            openedByHoverRef.current = false;
+                          }}
+                          className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[12px] transition-colors ${
+                            selected
+                              ? 'bg-[#2962FF]/25 font-semibold text-white'
+                              : remembered
+                              ? 'bg-slate-800/70 text-slate-100 hover:bg-[#1f2636]'
+                              : 'text-slate-200 hover:bg-[#1f2636] hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <ItemIcon
+                              className={`h-4 w-4 shrink-0 ${
+                                selected ? 'text-[#60a5fa]' : 'text-slate-300'
+                              }`}
+                            />
+                            <span>{item.label}</span>
+                          </span>
+                          {item.shortcut && (
+                            <span className="font-mono text-[10px] text-slate-400">
+                              {item.shortcut}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Remaining Drawing Tools */}
+        {SECONDARY_TOOL_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeTool === item.id;
           return (
@@ -153,7 +462,10 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
               title={item.label}
               aria-label={item.label}
               aria-pressed={active}
-              onClick={() => onSelectTool(item.id)}
+              onClick={() => {
+                setFlyoutOpen(false);
+                onSelectTool(item.id);
+              }}
               className={`flex h-7 w-7 items-center justify-center rounded transition-colors ${
                 active
                   ? isDark
@@ -649,9 +961,17 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         onUpdateAnnotation(orig.id, {
           price: Number(hit.anchor.price.toFixed(2)),
         } as Partial<ChartAnnotation>);
-      } else if (orig.kind === 'TEXT') {
+      } else if (
+        orig.kind === 'TEXT' ||
+        orig.kind === 'HORIZONTAL_RAY' ||
+        orig.kind === 'VERTICAL' ||
+        orig.kind === 'CROSS_LINE'
+      ) {
         onUpdateAnnotation(orig.id, {
-          anchor: shiftAnchor(orig.anchor, dLog, dPrice),
+          anchor:
+            dragState.handle === 'p1'
+              ? hit.anchor
+              : shiftAnchor(orig.anchor, dLog, dPrice),
         } as Partial<ChartAnnotation>);
       } else if (orig.kind === 'CHANNEL') {
         if (dragState.handle === 'p1') {
@@ -669,9 +989,29 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
             p2: shiftAnchor(orig.p2, dLog, dPrice),
           } as Partial<ChartAnnotation>);
         }
+      } else if (orig.kind === 'FLAT_CHANNEL') {
+        if (dragState.handle === 'p1') {
+          onUpdateAnnotation(orig.id, { p1: hit.anchor } as Partial<ChartAnnotation>);
+        } else if (dragState.handle === 'p2') {
+          onUpdateAnnotation(orig.id, { p2: hit.anchor } as Partial<ChartAnnotation>);
+        } else if (dragState.handle === 'offset') {
+          onUpdateAnnotation(orig.id, {
+            flatPrice: Number(hit.anchor.price.toFixed(2)),
+          } as Partial<ChartAnnotation>);
+        } else {
+          onUpdateAnnotation(orig.id, {
+            p1: shiftAnchor(orig.p1, dLog, dPrice),
+            p2: shiftAnchor(orig.p2, dLog, dPrice),
+            flatPrice: Number((orig.flatPrice + dPrice).toFixed(2)),
+          } as Partial<ChartAnnotation>);
+        }
       } else if (
         orig.kind === 'TRENDLINE' ||
         orig.kind === 'RAY' ||
+        orig.kind === 'INFO_LINE' ||
+        orig.kind === 'EXTENDED_LINE' ||
+        orig.kind === 'TREND_ANGLE' ||
+        orig.kind === 'REGRESSION_TREND' ||
         orig.kind === 'RECTANGLE' ||
         orig.kind === 'MEASURE' ||
         orig.kind === 'FIB'
@@ -718,6 +1058,10 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         ? '#F97316'
         : activeTool === 'RAY' || activeTool === 'BRUSH'
         ? '#F97316'
+        : activeTool === 'REGRESSION_TREND'
+        ? '#3B82F6'
+        : activeTool === 'FLAT_CHANNEL'
+        ? '#0EA5E9'
         : '#2563EB';
 
     if (activeTool === 'HORIZONTAL') {
@@ -728,6 +1072,51 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         price: Number(hit.anchor.price.toFixed(2)),
         color: '#2563EB',
         lineWidth: 2,
+        lineStyle: 'dashed',
+      });
+      onSelectAnnotation(id);
+      onFinishTool();
+      return;
+    }
+
+    if (activeTool === 'HORIZONTAL_RAY') {
+      const id = `ann-${Date.now()}`;
+      onAddAnnotation({
+        id,
+        kind: 'HORIZONTAL_RAY',
+        anchor: hit.anchor,
+        color: '#2563EB',
+        lineWidth: 2,
+        lineStyle: 'solid',
+      });
+      onSelectAnnotation(id);
+      onFinishTool();
+      return;
+    }
+
+    if (activeTool === 'VERTICAL') {
+      const id = `ann-${Date.now()}`;
+      onAddAnnotation({
+        id,
+        kind: 'VERTICAL',
+        anchor: hit.anchor,
+        color: '#8B5CF6',
+        lineWidth: 1,
+        lineStyle: 'dashed',
+      });
+      onSelectAnnotation(id);
+      onFinishTool();
+      return;
+    }
+
+    if (activeTool === 'CROSS_LINE') {
+      const id = `ann-${Date.now()}`;
+      onAddAnnotation({
+        id,
+        kind: 'CROSS_LINE',
+        anchor: hit.anchor,
+        color: '#0EA5E9',
+        lineWidth: 1,
         lineStyle: 'dashed',
       });
       onSelectAnnotation(id);
@@ -765,6 +1154,36 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           lineWidth: 2,
           lineStyle: 'solid',
         });
+      } else if (activeTool === 'INFO_LINE') {
+        onAddAnnotation({
+          id,
+          kind: 'INFO_LINE',
+          p1: draftAnchor,
+          p2: hit.anchor,
+          color: '#38BDF8',
+          lineWidth: 2,
+          lineStyle: 'solid',
+        });
+      } else if (activeTool === 'EXTENDED_LINE') {
+        onAddAnnotation({
+          id,
+          kind: 'EXTENDED_LINE',
+          p1: draftAnchor,
+          p2: hit.anchor,
+          color: defaultColor,
+          lineWidth: 2,
+          lineStyle: 'solid',
+        });
+      } else if (activeTool === 'TREND_ANGLE') {
+        onAddAnnotation({
+          id,
+          kind: 'TREND_ANGLE',
+          p1: draftAnchor,
+          p2: hit.anchor,
+          color: '#F59E0B',
+          lineWidth: 2,
+          lineStyle: 'solid',
+        });
       } else if (activeTool === 'CHANNEL') {
         onAddAnnotation({
           id,
@@ -773,6 +1192,33 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           p2: hit.anchor,
           offsetPrice: computeAutoChannelOffset(draftAnchor, hit.anchor, bars),
           color: '#2563EB',
+          lineWidth: 2,
+          lineStyle: 'solid',
+        });
+      } else if (activeTool === 'REGRESSION_TREND') {
+        onAddAnnotation({
+          id,
+          kind: 'REGRESSION_TREND',
+          p1: draftAnchor,
+          p2: hit.anchor,
+          color: '#3B82F6',
+          lineWidth: 1,
+          lineStyle: 'solid',
+        });
+      } else if (activeTool === 'FLAT_CHANNEL') {
+        onAddAnnotation({
+          id,
+          kind: 'FLAT_CHANNEL',
+          p1: draftAnchor,
+          p2: hit.anchor,
+          flatPrice: computeAutoFlatChannelPrice(
+            draftAnchor.logical,
+            draftAnchor.price,
+            hit.anchor.logical,
+            hit.anchor.price,
+            bars
+          ),
+          color: '#0EA5E9',
           lineWidth: 2,
           lineStyle: 'solid',
         });
@@ -834,9 +1280,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       setBrushPoints((prev) => [...prev, hit.anchor]);
       return;
     }
-    if (draftAnchor) {
-      setHoverAnchor(hit.anchor);
-    }
+    setHoverAnchor(hit.anchor);
   };
 
   const handlePointerUp = () => {
@@ -910,6 +1354,48 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         lineStyle: 'solid',
       };
     }
+    if (!draftAnchor && hoverAnchor) {
+      if (activeTool === 'HORIZONTAL') {
+        return {
+          id: 'preview-hline',
+          kind: 'HORIZONTAL',
+          price: Number(hoverAnchor.price.toFixed(2)),
+          color: '#2563EB',
+          lineWidth: 1,
+          lineStyle: 'dashed',
+        };
+      }
+      if (activeTool === 'HORIZONTAL_RAY') {
+        return {
+          id: 'preview-hray',
+          kind: 'HORIZONTAL_RAY',
+          anchor: hoverAnchor,
+          color: '#2563EB',
+          lineWidth: 1,
+          lineStyle: 'solid',
+        };
+      }
+      if (activeTool === 'VERTICAL') {
+        return {
+          id: 'preview-vline',
+          kind: 'VERTICAL',
+          anchor: hoverAnchor,
+          color: '#8B5CF6',
+          lineWidth: 1,
+          lineStyle: 'dashed',
+        };
+      }
+      if (activeTool === 'CROSS_LINE') {
+        return {
+          id: 'preview-cross',
+          kind: 'CROSS_LINE',
+          anchor: hoverAnchor,
+          color: '#0EA5E9',
+          lineWidth: 1,
+          lineStyle: 'dashed',
+        };
+      }
+    }
     if (!draftAnchor || !hoverAnchor) return null;
     if (activeTool === 'TRENDLINE') {
       return {
@@ -922,6 +1408,39 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         lineStyle: 'solid',
       };
     }
+    if (activeTool === 'INFO_LINE') {
+      return {
+        id: 'preview',
+        kind: 'INFO_LINE',
+        p1: draftAnchor,
+        p2: hoverAnchor,
+        color: '#38BDF8',
+        lineWidth: 2,
+        lineStyle: 'solid',
+      };
+    }
+    if (activeTool === 'EXTENDED_LINE') {
+      return {
+        id: 'preview',
+        kind: 'EXTENDED_LINE',
+        p1: draftAnchor,
+        p2: hoverAnchor,
+        color: '#2563EB',
+        lineWidth: 2,
+        lineStyle: 'solid',
+      };
+    }
+    if (activeTool === 'TREND_ANGLE') {
+      return {
+        id: 'preview',
+        kind: 'TREND_ANGLE',
+        p1: draftAnchor,
+        p2: hoverAnchor,
+        color: '#F59E0B',
+        lineWidth: 2,
+        lineStyle: 'solid',
+      };
+    }
     if (activeTool === 'CHANNEL') {
       return {
         id: 'preview',
@@ -930,6 +1449,35 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         p2: hoverAnchor,
         offsetPrice: computeAutoChannelOffset(draftAnchor, hoverAnchor, bars),
         color: '#2563EB',
+        lineWidth: 2,
+        lineStyle: 'solid',
+      };
+    }
+    if (activeTool === 'REGRESSION_TREND') {
+      return {
+        id: 'preview',
+        kind: 'REGRESSION_TREND',
+        p1: draftAnchor,
+        p2: hoverAnchor,
+        color: '#3B82F6',
+        lineWidth: 1,
+        lineStyle: 'solid',
+      };
+    }
+    if (activeTool === 'FLAT_CHANNEL') {
+      return {
+        id: 'preview',
+        kind: 'FLAT_CHANNEL',
+        p1: draftAnchor,
+        p2: hoverAnchor,
+        flatPrice: computeAutoFlatChannelPrice(
+          draftAnchor.logical,
+          draftAnchor.price,
+          hoverAnchor.logical,
+          hoverAnchor.price,
+          bars
+        ),
+        color: '#0EA5E9',
         lineWidth: 2,
         lineStyle: 'solid',
       };
@@ -1008,8 +1556,17 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       if (y === null) return null;
       return { x: Math.min(svgWidth * 0.45, 260), y };
     }
-    if (ann.kind === 'TEXT') {
+    if (
+      ann.kind === 'TEXT' ||
+      ann.kind === 'HORIZONTAL_RAY' ||
+      ann.kind === 'CROSS_LINE'
+    ) {
       return anchorToPixel(ann.anchor);
+    }
+    if (ann.kind === 'VERTICAL') {
+      const pos = anchorToPixel(ann.anchor);
+      if (!pos) return null;
+      return { x: pos.x, y: svgHeight * 0.35 };
     }
     if (ann.kind === 'BRUSH') {
       const pts = ann.points
@@ -1583,12 +2140,759 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       );
     }
 
+    if (ann.kind === 'HORIZONTAL_RAY') {
+      const pos = anchorToPixel(ann.anchor);
+      if (!pos) return null;
+      const textLabel = ann.label?.trim()
+        ? `${ann.label.trim()} · ${ann.anchor.price.toFixed(2)}`
+        : ann.anchor.price.toFixed(2);
+      const pillW = Math.max(textLabel.length * 6.5 + 14, 58);
+      return (
+        <g key={ann.id} className={interactiveCls}>
+          <line
+            x1={pos.x}
+            x2={svgWidth}
+            y1={pos.y}
+            y2={pos.y}
+            stroke="transparent"
+            strokeWidth={12}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={pos.x}
+            x2={svgWidth}
+            y1={pos.y}
+            y2={pos.y}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.9 : strokeWidth}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <rect
+            x={Math.min(pos.x + 12, Math.max(12, svgWidth - pillW - 10))}
+            y={pos.y - 22}
+            width={pillW}
+            height={17}
+            rx={3}
+            fill={strokeColor}
+            opacity={0.92}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <text
+            x={Math.min(pos.x + 12, Math.max(12, svgWidth - pillW - 10)) + pillW / 2}
+            y={pos.y - 10}
+            textAnchor="middle"
+            fill="#FFFFFF"
+            fontSize="9.5"
+            fontFamily="JetBrains Mono, monospace"
+            fontWeight="700"
+          >
+            {textLabel}
+          </text>
+          <circle
+            cx={pos.x}
+            cy={pos.y}
+            r={isSelected ? 5 : 3.6}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            className={
+              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                ? 'cursor-grab'
+                : undefined
+            }
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+          />
+        </g>
+      );
+    }
+
+    if (ann.kind === 'VERTICAL') {
+      const pos = anchorToPixel(ann.anchor);
+      if (!pos) return null;
+      const idx = resolveAnchorBarIndex(ann.anchor);
+      const timeLabel =
+        ann.label?.trim() ||
+        (idx !== null && bars[idx] ? bars[idx].timeLabel : ann.anchor.timeKey || '');
+      const pillW = Math.max(timeLabel.length * 6.2 + 14, 54);
+      const pillX = Math.max(4, Math.min(pos.x - pillW / 2, svgWidth - pillW - 4));
+      return (
+        <g key={ann.id} className={interactiveCls}>
+          <line
+            x1={pos.x}
+            x2={pos.x}
+            y1={0}
+            y2={svgHeight}
+            stroke="transparent"
+            strokeWidth={12}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={pos.x}
+            x2={pos.x}
+            y1={0}
+            y2={svgHeight}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.9 : strokeWidth}
+            strokeDasharray={dashArray ?? '5 4'}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          {timeLabel && (
+            <>
+              <rect
+                x={pillX}
+                y={Math.max(4, svgHeight - 24)}
+                width={pillW}
+                height={18}
+                rx={3}
+                fill={strokeColor}
+                opacity={0.94}
+                onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+              />
+              <text
+                x={pillX + pillW / 2}
+                y={Math.max(16, svgHeight - 11.5)}
+                textAnchor="middle"
+                fill="#FFFFFF"
+                fontSize="9.5"
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight="700"
+              >
+                {timeLabel}
+              </text>
+            </>
+          )}
+          <circle
+            cx={pos.x}
+            cy={svgHeight * 0.5}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            className={
+              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                ? 'cursor-ew-resize'
+                : undefined
+            }
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+          />
+        </g>
+      );
+    }
+
+    if (ann.kind === 'CROSS_LINE') {
+      const pos = anchorToPixel(ann.anchor);
+      if (!pos) return null;
+      const idx = resolveAnchorBarIndex(ann.anchor);
+      const timeLabel =
+        idx !== null && bars[idx] ? bars[idx].timeLabel : ann.anchor.timeKey || '';
+      const priceLabel = ann.anchor.price.toFixed(2);
+      const priceW = Math.max(priceLabel.length * 6.5 + 14, 56);
+      const timeW = Math.max(timeLabel.length * 6.2 + 14, 54);
+      const timeX = Math.max(4, Math.min(pos.x - timeW / 2, svgWidth - timeW - 4));
+      return (
+        <g key={ann.id} className={interactiveCls}>
+          <line
+            x1={0}
+            x2={svgWidth}
+            y1={pos.y}
+            y2={pos.y}
+            stroke="transparent"
+            strokeWidth={10}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={pos.x}
+            x2={pos.x}
+            y1={0}
+            y2={svgHeight}
+            stroke="transparent"
+            strokeWidth={10}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={0}
+            x2={svgWidth}
+            y1={pos.y}
+            y2={pos.y}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+            strokeDasharray={dashArray ?? '5 4'}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={pos.x}
+            x2={pos.x}
+            y1={0}
+            y2={svgHeight}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+            strokeDasharray={dashArray ?? '5 4'}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <rect x={8} y={pos.y - 9.5} width={priceW} height={18} rx={3} fill={strokeColor} opacity={0.94} />
+          <text
+            x={8 + priceW / 2}
+            y={pos.y + 3}
+            textAnchor="middle"
+            fill="#FFFFFF"
+            fontSize="9.5"
+            fontFamily="JetBrains Mono, monospace"
+            fontWeight="700"
+          >
+            {priceLabel}
+          </text>
+          {timeLabel && (
+            <>
+              <rect x={timeX} y={Math.max(4, svgHeight - 24)} width={timeW} height={18} rx={3} fill={strokeColor} opacity={0.94} />
+              <text
+                x={timeX + timeW / 2}
+                y={Math.max(16, svgHeight - 11.5)}
+                textAnchor="middle"
+                fill="#FFFFFF"
+                fontSize="9.5"
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight="700"
+              >
+                {timeLabel}
+              </text>
+            </>
+          )}
+          <circle
+            cx={pos.x}
+            cy={pos.y}
+            r={isSelected ? 5.2 : 3.8}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            className={
+              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                ? 'cursor-move'
+                : undefined
+            }
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+          />
+        </g>
+      );
+    }
+
+    if (ann.kind === 'EXTENDED_LINE') {
+      const a = anchorToPixel(ann.p1);
+      const b = anchorToPixel(ann.p2);
+      if (!a || !b) return null;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      const ux = len > 0.5 ? dx / len : 1;
+      const uy = len > 0.5 ? dy / len : 0;
+      const x1 = a.x - ux * 2600;
+      const y1 = a.y - uy * 2600;
+      const x2 = a.x + ux * 2600;
+      const y2 = a.y + uy * 2600;
+      return (
+        <g key={ann.id} className={interactiveCls}>
+          <line
+            x1={x1}
+            y1={y1}
+            x2={x2}
+            y2={y2}
+            stroke="transparent"
+            strokeWidth={12}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={x1}
+            y1={y1}
+            x2={x2}
+            y2={y2}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          {ann.label && (
+            <text
+              x={(a.x + b.x) / 2}
+              y={(a.y + b.y) / 2 - 7}
+              textAnchor="middle"
+              fill={strokeColor}
+              fontSize="11"
+              fontWeight="700"
+            >
+              {ann.label}
+            </text>
+          )}
+          <circle
+            cx={a.x}
+            cy={a.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            className={
+              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                ? 'cursor-grab'
+                : undefined
+            }
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+          />
+          <circle
+            cx={b.x}
+            cy={b.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            className={
+              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                ? 'cursor-grab'
+                : undefined
+            }
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+          />
+        </g>
+      );
+    }
+
+    if (ann.kind === 'INFO_LINE') {
+      const a = anchorToPixel(ann.p1);
+      const b = anchorToPixel(ann.p2);
+      if (!a || !b) return null;
+      const diff = ann.p2.price - ann.p1.price;
+      const pct = ann.p1.price !== 0 ? (diff / ann.p1.price) * 100 : 0;
+      const barCount = Math.max(0, Math.round(Math.abs(ann.p2.logical - ann.p1.logical)));
+      const angleDeg = (Math.atan2(-(b.y - a.y), b.x - a.x) * 180) / Math.PI;
+      const line1 = `${diff >= 0 ? '+' : ''}${diff.toFixed(2)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
+      const line2 = `${barCount} bars · ${angleDeg.toFixed(1)}°`;
+      const boxW = Math.max(line1.length * 6.5, line2.length * 6.5) + 18;
+      const boxX = Math.max(8, Math.min((a.x + b.x) / 2 - boxW / 2, svgWidth - boxW - 8));
+      const boxY = Math.max(8, Math.min((a.y + b.y) / 2 - 44, svgHeight - 46));
+      return (
+        <g key={ann.id} className={interactiveCls}>
+          <line
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+            stroke="transparent"
+            strokeWidth={12}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <rect
+            x={boxX}
+            y={boxY}
+            width={boxW}
+            height={36}
+            rx={5}
+            fill={isDark ? '#151a24' : '#0f172a'}
+            fillOpacity={0.94}
+            stroke={strokeColor}
+            strokeWidth={1.1}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <text
+            x={boxX + 9}
+            y={boxY + 14}
+            fill={diff >= 0 ? '#34d399' : '#f87171'}
+            fontSize="10"
+            fontFamily="JetBrains Mono, monospace"
+            fontWeight="700"
+          >
+            {line1}
+          </text>
+          <text
+            x={boxX + 9}
+            y={boxY + 28}
+            fill="#cbd5e1"
+            fontSize="9.5"
+            fontFamily="JetBrains Mono, monospace"
+            fontWeight="600"
+          >
+            {line2}
+          </text>
+          <circle
+            cx={a.x}
+            cy={a.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+          />
+          <circle
+            cx={b.x}
+            cy={b.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+          />
+        </g>
+      );
+    }
+
+    if (ann.kind === 'TREND_ANGLE') {
+      const a = anchorToPixel(ann.p1);
+      const b = anchorToPixel(ann.p2);
+      if (!a || !b) return null;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy);
+      const radius = Math.min(34, Math.max(16, dist * 0.4));
+      const baseLen = Math.max(46, Math.min(90, Math.abs(dx) * 0.65 + 24));
+      const baseSign = dx >= 0 ? 1 : -1;
+      const theta = Math.atan2(dy, dx);
+      const baseTheta = baseSign > 0 ? 0 : Math.PI;
+      const endArcX = a.x + Math.cos(theta) * radius;
+      const endArcY = a.y + Math.sin(theta) * radius;
+      const startArcX = a.x + Math.cos(baseTheta) * radius;
+      const startArcY = a.y;
+      const sweepFlag =
+        baseSign > 0 ? (dy < 0 ? 0 : 1) : dy < 0 ? 1 : 0;
+      const angleDeg = (Math.atan2(-dy, Math.abs(dx) < 0.001 ? 0.001 : dx) * 180) / Math.PI;
+      const angleText = `${angleDeg >= 0 ? '+' : ''}${angleDeg.toFixed(1)}°`;
+      return (
+        <g key={ann.id} className={interactiveCls}>
+          <line
+            x1={a.x}
+            y1={a.y}
+            x2={a.x + baseSign * baseLen}
+            y2={a.y}
+            stroke={strokeColor}
+            strokeOpacity={0.55}
+            strokeWidth={1.2}
+            strokeDasharray="3 3"
+          />
+          {dist > 8 && (
+            <path
+              d={`M ${startArcX.toFixed(1)} ${startArcY.toFixed(1)} A ${radius.toFixed(
+                1
+              )} ${radius.toFixed(1)} 0 0 ${sweepFlag} ${endArcX.toFixed(1)} ${endArcY.toFixed(
+                1
+              )}`}
+              fill="none"
+              stroke={strokeColor}
+              strokeOpacity={0.85}
+              strokeWidth={1.4}
+            />
+          )}
+          <line
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+            stroke="transparent"
+            strokeWidth={12}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <rect
+            x={a.x + baseSign * (radius + 6) - (baseSign < 0 ? 48 : 0)}
+            y={a.y + (dy < 0 ? -20 : 6)}
+            width={48}
+            height={17}
+            rx={3}
+            fill={isDark ? '#151a24' : '#0f172a'}
+            stroke={strokeColor}
+            strokeWidth={1}
+          />
+          <text
+            x={a.x + baseSign * (radius + 6) + (baseSign < 0 ? -24 : 24)}
+            y={a.y + (dy < 0 ? -8.5 : 17.5)}
+            textAnchor="middle"
+            fill="#FBBF24"
+            fontSize="9.5"
+            fontFamily="JetBrains Mono, monospace"
+            fontWeight="700"
+          >
+            {angleText}
+          </text>
+          <circle
+            cx={a.x}
+            cy={a.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+          />
+          <circle
+            cx={b.x}
+            cy={b.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+          />
+        </g>
+      );
+    }
+
+    if (ann.kind === 'REGRESSION_TREND') {
+      const a = anchorToPixel(ann.p1);
+      const b = anchorToPixel(ann.p2);
+      if (!a || !b) return null;
+      const reg = computeLinearRegressionChannel(
+        ann.p1.logical,
+        ann.p2.logical,
+        ann.p1.price,
+        ann.p2.price,
+        bars
+      );
+      const startX =
+        bars[reg.startIdx] &&
+        anchorToPixel({
+          logical: reg.startIdx,
+          price: reg.startMidPrice,
+          timeSec: bars[reg.startIdx].timeSec,
+          timeKey: bars[reg.startIdx].timeKey,
+        })?.x;
+      const endX =
+        bars[reg.endIdx] &&
+        anchorToPixel({
+          logical: reg.endIdx,
+          price: reg.endMidPrice,
+          timeSec: bars[reg.endIdx].timeSec,
+          timeKey: bars[reg.endIdx].timeKey,
+        })?.x;
+      const x1 = startX ?? Math.min(a.x, b.x);
+      const x2 = endX ?? Math.max(a.x, b.x);
+      const ym1 = priceToY(reg.startMidPrice);
+      const ym2 = priceToY(reg.endMidPrice);
+      const yu1 = priceToY(reg.startMidPrice + reg.bandOffset);
+      const yu2 = priceToY(reg.endMidPrice + reg.bandOffset);
+      const yl1 = priceToY(reg.startMidPrice - reg.bandOffset);
+      const yl2 = priceToY(reg.endMidPrice - reg.bandOffset);
+      if (
+        ym1 === null ||
+        ym2 === null ||
+        yu1 === null ||
+        yu2 === null ||
+        yl1 === null ||
+        yl2 === null
+      ) {
+        return null;
+      }
+      return (
+        <g key={ann.id} className={interactiveCls}>
+          <polygon
+            points={`${x1},${yu1} ${x2},${yu2} ${x2},${yl2} ${x1},${yl1}`}
+            fill={strokeColor}
+            fillOpacity={isSelected ? 0.16 : 0.1}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={x1}
+            y1={yu1}
+            x2={x2}
+            y2={yu2}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.7 : Math.max(1.4, strokeWidth)}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={x1}
+            y1={ym1}
+            x2={x2}
+            y2={ym2}
+            stroke="#F43F5E"
+            strokeWidth={1.35}
+            strokeDasharray="4 4"
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={x1}
+            y1={yl1}
+            x2={x2}
+            y2={yl2}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.7 : Math.max(1.4, strokeWidth)}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <text
+            x={x2 - 4}
+            y={yu2 - 6}
+            textAnchor="end"
+            fill={strokeColor}
+            fontSize="9.5"
+            fontFamily="JetBrains Mono, monospace"
+            fontWeight="700"
+          >
+            {`Reg ±2σ · R=${reg.pearsonR.toFixed(2)}`}
+          </text>
+          <circle
+            cx={a.x}
+            cy={a.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+          />
+          <circle
+            cx={b.x}
+            cy={b.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+          />
+        </g>
+      );
+    }
+
+    if (ann.kind === 'FLAT_CHANNEL') {
+      const a = anchorToPixel(ann.p1);
+      const b = anchorToPixel(ann.p2);
+      const flatY = priceToY(ann.flatPrice);
+      if (!a || !b || flatY === null) return null;
+      const midX = (a.x + b.x) * 0.5;
+      const mid1Y = (a.y + flatY) * 0.5;
+      const mid2Y = (b.y + flatY) * 0.5;
+      return (
+        <g key={ann.id} className={interactiveCls}>
+          <polygon
+            points={`${a.x},${a.y} ${b.x},${b.y} ${b.x},${flatY} ${a.x},${flatY}`}
+            fill={strokeColor}
+            fillOpacity={isSelected ? 0.16 : 0.09}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={a.x}
+            y1={mid1Y}
+            x2={b.x}
+            y2={mid2Y}
+            stroke={strokeColor}
+            strokeOpacity={0.45}
+            strokeWidth={1}
+            strokeDasharray="4 4"
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={a.x}
+            y1={a.y}
+            x2={b.x}
+            y2={b.y}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+          />
+          <line
+            x1={a.x}
+            y1={flatY}
+            x2={b.x}
+            y2={flatY}
+            stroke="transparent"
+            strokeWidth={10}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
+          />
+          <line
+            x1={a.x}
+            y1={flatY}
+            x2={b.x}
+            y2={flatY}
+            stroke={strokeColor}
+            strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+            strokeDasharray={dashArray}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
+          />
+          {ann.label && (
+            <text
+              x={midX}
+              y={Math.min(a.y, b.y, flatY) - 8}
+              textAnchor="middle"
+              fill={strokeColor}
+              fontSize="11"
+              fontWeight="700"
+            >
+              {ann.label}
+            </text>
+          )}
+          <circle
+            cx={a.x}
+            cy={a.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p1')}
+          />
+          <circle
+            cx={b.x}
+            cy={b.y}
+            r={isSelected ? 5 : 3.5}
+            fill="#FFFFFF"
+            stroke={strokeColor}
+            strokeWidth={1.8}
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'p2')}
+          />
+          <circle
+            cx={midX}
+            cy={flatY}
+            r={isSelected ? 4.8 : 3.4}
+            fill={strokeColor}
+            stroke="#FFFFFF"
+            strokeWidth={1.5}
+            className={
+              !isPreview && activeTool === 'CROSSHAIR' && !lockAll && !ann.locked
+                ? 'cursor-ns-resize'
+                : undefined
+            }
+            onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
+          />
+        </g>
+      );
+    }
+
     return null;
   };
 
   const selectedAnchorPos = selectedAnnotation
     ? getAnnotationCenterPixel(selectedAnnotation)
     : null;
+
+  const activeToolHint = (() => {
+    const matched = ALL_LINE_CHANNEL_TOOLS.find((t) => t.id === activeTool);
+    if (matched) {
+      if (
+        activeTool === 'HORIZONTAL' ||
+        activeTool === 'HORIZONTAL_RAY' ||
+        activeTool === 'VERTICAL' ||
+        activeTool === 'CROSS_LINE'
+      ) {
+        return matched.hint;
+      }
+      return draftAnchor ? 'Click second point to finish' : matched.hint;
+    }
+    if (activeTool === 'TEXT') return 'Click chart to place Text Note';
+    if (activeTool === 'BRUSH') return 'Click and drag to sketch';
+    return draftAnchor ? 'Click second point to finish' : 'Click start point on chart';
+  })();
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
@@ -1597,6 +2901,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerLeave={() => setHoverAnchor(null)}
         className={`h-full w-full ${
           activeTool === 'CROSSHAIR'
             ? 'pointer-events-none'
@@ -1643,15 +2948,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
               : 'border-orange-200 bg-orange-50/95 text-[#c2410c]'
           }`}
         >
-          {activeTool === 'HORIZONTAL'
-            ? 'Click chart to place Horizontal S/R Line'
-            : activeTool === 'TEXT'
-            ? 'Click chart to place Text Note'
-            : activeTool === 'BRUSH'
-            ? 'Click and drag to sketch'
-            : draftAnchor
-            ? 'Click second point to finish'
-            : 'Click start point on chart'}
+          {activeToolHint}
           {magnetEnabled && ' · Magnet ON'}
         </div>
       )}
