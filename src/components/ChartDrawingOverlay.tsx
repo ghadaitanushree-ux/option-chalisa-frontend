@@ -24,9 +24,13 @@ import {
   ChartThemeMode,
   DRAWING_LINE_CHANNEL_GROUPS,
   DrawingTool,
+  TF_SECONDS,
+  VALID_DATE_RE,
   computeAutoFlatChannelPrice,
   computeLinearRegressionChannel,
+  dateStrToIstSec,
   getBarChartTime,
+  isDateScaleTimeframe,
   isLineOrChannelTool,
 } from '../utils/chartEngine';
 
@@ -658,6 +662,129 @@ function dashArrayForStyle(style: DrawingLineStyle | undefined): string | undefi
   return undefined;
 }
 
+function clipSegmentToXBounds(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  minX: number,
+  maxX: number
+): { x1: number; y1: number; x2: number; y2: number; visible: boolean } {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  if (Math.abs(dx) < 1e-6) {
+    const inside = x1 >= minX && x1 <= maxX;
+    return { x1, y1, x2, y2, visible: inside };
+  }
+  let t0 = 0;
+  let t1 = 1;
+  const p = [-dx, dx];
+  const q = [x1 - minX, maxX - x1];
+  for (let i = 0; i < 2; i++) {
+    if (p[i] < 0) {
+      const r = q[i] / p[i];
+      if (r > t1) return { x1, y1, x2, y2, visible: false };
+      if (r > t0) t0 = r;
+    } else if (p[i] > 0) {
+      const r = q[i] / p[i];
+      if (r < t0) return { x1, y1, x2, y2, visible: false };
+      if (r < t1) t1 = r;
+    }
+  }
+  return {
+    x1: x1 + t0 * dx,
+    y1: y1 + t0 * dy,
+    x2: x1 + t1 * dx,
+    y2: y1 + t1 * dy,
+    visible: t0 <= t1,
+  };
+}
+
+function projectInfiniteRayOrLine(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  bothSides: boolean,
+  svgW: number,
+  svgH: number
+): { x1: number; y1: number; x2: number; y2: number } {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) {
+    return {
+      x1: bothSides ? -200 : ax,
+      y1: ay,
+      x2: svgW + 200,
+      y2: ay,
+    };
+  }
+  const ux = dx / len;
+  const uy = dy / len;
+  const margin = 300;
+  const minX = -margin;
+  const maxX = svgW + margin;
+  const minY = -margin;
+  const maxY = svgH + margin;
+
+  const tCandidates: number[] = [];
+  if (Math.abs(ux) > 1e-6) {
+    tCandidates.push((minX - ax) / ux, (maxX - ax) / ux);
+  }
+  if (Math.abs(uy) > 1e-6) {
+    tCandidates.push((minY - ay) / uy, (maxY - ay) / uy);
+  }
+
+  // Filter t values whose point stays inside [minX..maxX] x [minY..maxY]
+  const inBox = tCandidates.filter((t) => {
+    const px = ax + ux * t;
+    const py = ay + uy * t;
+    return (
+      px >= minX - 2 &&
+      px <= maxX + 2 &&
+      py >= minY - 2 &&
+      py <= maxY + 2
+    );
+  });
+
+  if (bothSides) {
+    if (inBox.length >= 2) {
+      const tMin = Math.min(...inBox);
+      const tMax = Math.max(...inBox);
+      return {
+        x1: ax + ux * tMin,
+        y1: ay + uy * tMin,
+        x2: ax + ux * tMax,
+        y2: ay + uy * tMax,
+      };
+    }
+    return {
+      x1: ax - ux * 2600,
+      y1: ay - uy * 2600,
+      x2: ax + ux * 2600,
+      y2: ay + uy * 2600,
+    };
+  }
+
+  // Forward ray (t >= 0)
+  const forwardTs = inBox.filter((t) => t >= 0);
+  const startT =
+    ax >= minX && ax <= maxX && ay >= minY && ay <= maxY
+      ? 0
+      : forwardTs.length > 0
+      ? Math.min(...forwardTs)
+      : 0;
+  const endT =
+    forwardTs.length > 0 ? Math.max(...forwardTs, len) : Math.max(len, 2200);
+  return {
+    x1: ax + ux * startT,
+    y1: ay + uy * startT,
+    x2: ax + ux * endT,
+    y2: ay + uy * endT,
+  };
+}
+
 function computeAutoChannelOffset(
   p1: ChartAnchor,
   p2: ChartAnchor,
@@ -822,14 +949,27 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const bar = inBounds ? bars[roundedIdx] : undefined;
 
       if (!applyMagnet || !bar) {
-        return bar
-          ? {
-              logical,
-              price: rawPrice,
-              timeSec: bar.timeSec,
-              timeKey: bar.timeKey,
-            }
-          : { logical, price: rawPrice };
+        if (bar) {
+          return {
+            logical,
+            price: rawPrice,
+            timeSec: bar.timeSec,
+            timeKey: bar.timeKey,
+          };
+        }
+        if (bars.length > 0) {
+          const clampedIdx = Math.max(0, Math.min(bars.length - 1, roundedIdx));
+          const refBar = bars[clampedIdx];
+          const synthTimeSec = Math.round(
+            refBar.timeSec + (logical - clampedIdx) * TF_SECONDS[timeframe]
+          );
+          return {
+            logical,
+            price: rawPrice,
+            timeSec: synthTimeSec,
+          };
+        }
+        return { logical, price: rawPrice };
       }
 
       let targetIdx = roundedIdx;
@@ -869,7 +1009,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         timeKey: targetBar.timeKey,
       };
     },
-    [bars]
+    [bars, timeframe]
   );
 
   const pixelToAnchor = useCallback(
@@ -919,32 +1059,149 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
     [barIndexLookup]
   );
 
-  const anchorToPixel = useCallback(
-    (anchor: ChartAnchor): { x: number; y: number } | null => {
+  const getAnchorTargetSec = useCallback((anchor: ChartAnchor): number | null => {
+    if (anchor.timeSec !== undefined && Number.isFinite(anchor.timeSec)) {
+      return anchor.timeSec;
+    }
+    if (anchor.timeKey !== undefined) {
+      const trimmed = anchor.timeKey.trim();
+      if (VALID_DATE_RE.test(trimmed)) {
+        return dateStrToIstSec(trimmed);
+      }
+      const num = Number(trimmed);
+      if (Number.isFinite(num)) return num;
+    }
+    return null;
+  }, []);
+
+  // Resolve any anchor across timeframes using its true timestamp (interpolated / extrapolated against current bars)
+  const resolveEffectiveLogical = useCallback(
+    (anchor: ChartAnchor): number => {
+      if (bars.length === 0) return anchor.logical;
+      const exactIdx = resolveAnchorBarIndex(anchor);
+      if (exactIdx !== null) return exactIdx;
+
+      const targetSec = getAnchorTargetSec(anchor);
+      if (targetSec === null) return anchor.logical;
+
+      const firstSec = bars[0].timeSec;
+      const lastIdx = bars.length - 1;
+      const lastSec = bars[lastIdx].timeSec;
+      const stepSec = TF_SECONDS[timeframe];
+
+      if (targetSec <= firstSec) {
+        if (targetSec === firstSec) return 0;
+        return (targetSec - firstSec) / stepSec;
+      }
+
+      if (targetSec >= lastSec) {
+        if (targetSec === lastSec) return lastIdx;
+        const diffSec = targetSec - lastSec;
+        if (isDateScaleTimeframe(timeframe) && diffSec < stepSec) {
+          return lastIdx + Math.min(0.45, diffSec / stepSec);
+        }
+        return lastIdx + diffSec / stepSec;
+      }
+
+      // Binary search for largest index lo where bars[lo].timeSec <= targetSec
+      let lo = 0;
+      let hi = lastIdx;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (bars[mid].timeSec <= targetSec) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+
+      const next = Math.min(lastIdx, lo + 1);
+      const span = bars[next].timeSec - bars[lo].timeSec;
+      if (span <= 0) return lo;
+      const frac = Math.max(0, Math.min(1, (targetSec - bars[lo].timeSec) / span));
+      return lo + frac;
+    },
+    [bars, timeframe, resolveAnchorBarIndex, getAnchorTargetSec]
+  );
+
+  const logicalToPixelX = useCallback(
+    (effLogical: number): number | null => {
       const chart = chartRef.current;
-      const series = seriesRef.current;
-      if (!chart || !series || bars.length === 0) return null;
+      if (!chart || bars.length === 0 || !Number.isFinite(effLogical)) return null;
 
       try {
-        let x: number | null = null;
-        const matchedIdx = resolveAnchorBarIndex(anchor);
-        if (matchedIdx !== null && bars[matchedIdx]) {
-          const tx = chart
-            .timeScale()
-            .timeToCoordinate(getBarChartTime(bars[matchedIdx], timeframe));
-          if (tx !== null && Number.isFinite(tx)) {
-            x = Number(tx);
+        const ts = chart.timeScale();
+        const lastIdx = bars.length - 1;
+
+        if (effLogical >= 0 && effLogical <= lastIdx) {
+          if (Number.isInteger(effLogical) && bars[effLogical]) {
+            const tx = ts.timeToCoordinate(
+              getBarChartTime(bars[effLogical], timeframe)
+            );
+            if (tx !== null && Number.isFinite(tx)) {
+              return Number(tx);
+            }
+          }
+          const i0 = Math.floor(effLogical);
+          const i1 = Math.min(lastIdx, i0 + 1);
+          const x0 = ts.logicalToCoordinate(i0 as never);
+          if (i0 === i1) {
+            if (x0 !== null && Number.isFinite(x0)) return Number(x0);
           } else {
-            const lx = chart.timeScale().logicalToCoordinate(matchedIdx as never);
-            if (lx !== null && Number.isFinite(lx)) x = Number(lx);
+            const x1 = ts.logicalToCoordinate(i1 as never);
+            if (
+              x0 !== null &&
+              x1 !== null &&
+              Number.isFinite(x0) &&
+              Number.isFinite(x1)
+            ) {
+              return Number(x0) + (Number(x1) - Number(x0)) * (effLogical - i0);
+            }
           }
         }
-        if (x === null) {
-          const lx = chart.timeScale().logicalToCoordinate(anchor.logical as never);
-          if (lx !== null && Number.isFinite(lx)) {
-            x = Number(lx);
-          }
+
+        // Direct coordinate lookup (also works near chart edges)
+        const direct = ts.logicalToCoordinate(effLogical as never);
+        if (direct !== null && Number.isFinite(direct)) {
+          return Number(direct);
         }
+
+        // Linear bar-spacing fallback for far out-of-range cross-timeframe timestamps
+        const visRange = ts.getVisibleLogicalRange();
+        const refA =
+          visRange && Number.isFinite(visRange.from)
+            ? Math.max(0, Math.min(lastIdx, Math.round(visRange.from + 1)))
+            : 0;
+        const refB =
+          visRange && Number.isFinite(visRange.to)
+            ? Math.max(0, Math.min(lastIdx, Math.round(visRange.to - 1)))
+            : lastIdx;
+        const altB = refB !== refA ? refB : Math.min(lastIdx, Math.max(0, refA + 1));
+        const xA = ts.logicalToCoordinate(refA as never);
+        const xB = ts.logicalToCoordinate(altB as never);
+        if (xA !== null && Number.isFinite(xA)) {
+          const pxPerBar =
+            altB !== refA && xB !== null && Number.isFinite(xB)
+              ? (Number(xB) - Number(xA)) / (altB - refA)
+              : 7;
+          return Number(xA) + (effLogical - refA) * pxPerBar;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    [chartRef, bars, timeframe]
+  );
+
+  const anchorToPixel = useCallback(
+    (anchor: ChartAnchor): { x: number; y: number } | null => {
+      const series = seriesRef.current;
+      if (!series || bars.length === 0) return null;
+
+      try {
+        const effLogical = resolveEffectiveLogical(anchor);
+        const x = logicalToPixelX(effLogical);
         const y = series.priceToCoordinate(anchor.price);
         if (x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y)) {
           return null;
@@ -954,7 +1211,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         return null;
       }
     },
-    [chartRef, seriesRef, bars, timeframe, resolveAnchorBarIndex]
+    [seriesRef, bars.length, resolveEffectiveLogical, logicalToPixelX]
   );
 
   const priceToY = useCallback(
@@ -973,21 +1230,35 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
 
   const shiftAnchor = useCallback(
     (origAnchor: ChartAnchor, dLog: number, dPrice: number): ChartAnchor => {
-      const nextLogical = origAnchor.logical + dLog;
+      const baseLogical = resolveEffectiveLogical(origAnchor);
+      const nextLogical = baseLogical + dLog;
       const nextPrice = origAnchor.price + dPrice;
       const roundedIdx = Math.round(nextLogical);
       const bar =
         roundedIdx >= 0 && roundedIdx < bars.length ? bars[roundedIdx] : undefined;
-      return bar
-        ? {
-            logical: nextLogical,
-            price: nextPrice,
-            timeSec: bar.timeSec,
-            timeKey: bar.timeKey,
-          }
-        : { logical: nextLogical, price: nextPrice };
+      if (bar) {
+        return {
+          logical: nextLogical,
+          price: nextPrice,
+          timeSec: bar.timeSec,
+          timeKey: bar.timeKey,
+        };
+      }
+      if (bars.length > 0) {
+        const clampedIdx = Math.max(0, Math.min(bars.length - 1, roundedIdx));
+        const refBar = bars[clampedIdx];
+        const synthTimeSec = Math.round(
+          refBar.timeSec + (nextLogical - clampedIdx) * TF_SECONDS[timeframe]
+        );
+        return {
+          logical: nextLogical,
+          price: nextPrice,
+          timeSec: synthTimeSec,
+        };
+      }
+      return { logical: nextLogical, price: nextPrice };
     },
-    [bars]
+    [bars, timeframe, resolveEffectiveLogical]
   );
 
   // Drag handler for selected drawings
@@ -1594,22 +1865,27 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
   const getAnnotationCenterPixel = (
     ann: ChartAnnotation
   ): { x: number; y: number } | null => {
+    const clampX = (x: number) => Math.max(40, Math.min(x, Math.max(svgWidth - 40, 40)));
+    const clampY = (y: number) => Math.max(24, Math.min(y, Math.max(svgHeight - 36, 24)));
+
     if (ann.kind === 'HORIZONTAL') {
       const y = priceToY(ann.price);
       if (y === null) return null;
-      return { x: Math.min(svgWidth * 0.45, 260), y };
+      return { x: Math.min(svgWidth * 0.45, 260), y: clampY(y) };
     }
     if (
       ann.kind === 'TEXT' ||
       ann.kind === 'HORIZONTAL_RAY' ||
       ann.kind === 'CROSS_LINE'
     ) {
-      return anchorToPixel(ann.anchor);
+      const pos = anchorToPixel(ann.anchor);
+      if (!pos) return null;
+      return { x: clampX(pos.x), y: clampY(pos.y) };
     }
     if (ann.kind === 'VERTICAL') {
       const pos = anchorToPixel(ann.anchor);
       if (!pos) return null;
-      return { x: pos.x, y: svgHeight * 0.35 };
+      return { x: clampX(pos.x), y: svgHeight * 0.35 };
     }
     if (ann.kind === 'BRUSH') {
       const pts = ann.points
@@ -1617,13 +1893,16 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         .filter((p): p is { x: number; y: number } => p !== null);
       if (pts.length === 0) return null;
       const mid = pts[Math.floor(pts.length / 2)];
-      return { x: mid.x, y: Math.min(...pts.map((p) => p.y)) };
+      return { x: clampX(mid.x), y: clampY(Math.min(...pts.map((p) => p.y))) };
     }
     if ('p1' in ann && 'p2' in ann) {
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
-      return { x: (a.x + b.x) / 2, y: Math.min(a.y, b.y) };
+      return {
+        x: clampX((a.x + b.x) / 2),
+        y: clampY(Math.min(a.y, b.y)),
+      };
     }
     return null;
   };
@@ -1712,17 +1991,82 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       );
     }
 
+    const renderOffRangeEdgeBadge = (
+      side: 'left' | 'right',
+      refPrice: number,
+      titleText: string
+    ) => {
+      const rawY = priceToY(refPrice);
+      if (rawY === null) return null;
+      const clampedY = Math.max(18, Math.min(rawY, Math.max(svgHeight - 24, 18)));
+      const badgeLabel =
+        ann.label?.trim() || `${titleText} · ${refPrice.toFixed(1)}`;
+      const pillText = side === 'left' ? `◀ ${badgeLabel}` : `${badgeLabel} ▶`;
+      const pillW = Math.max(pillText.length * 6.1 + 14, 72);
+      const pillX = side === 'left' ? 8 : Math.max(8, svgWidth - pillW - 8);
+      return (
+        <g
+          key={ann.id}
+          data-drawing-item="true"
+          className={interactiveCls}
+          onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
+        >
+          <g opacity={Math.max(0.45, annOpacity * 0.85)}>
+            <line
+              x1={side === 'left' ? 0 : Math.max(0, svgWidth - 48)}
+              x2={side === 'left' ? 48 : svgWidth}
+              y1={clampedY}
+              y2={clampedY}
+              stroke={strokeColor}
+              strokeWidth={1.3}
+              strokeDasharray="3 3"
+            />
+            <rect
+              x={pillX}
+              y={clampedY - 9.5}
+              width={pillW}
+              height={19}
+              rx={4}
+              fill={isDark ? '#151a24' : '#ffffff'}
+              fillOpacity={0.94}
+              stroke={isSelected ? '#FFFFFF' : strokeColor}
+              strokeWidth={isSelected ? 1.6 : 1.1}
+            />
+            <text
+              x={pillX + pillW / 2}
+              y={clampedY + 3}
+              textAnchor="middle"
+              fill={isDark ? '#e2e8f0' : '#0f172a'}
+              fontSize="9.5"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="700"
+            >
+              {pillText}
+            </text>
+          </g>
+        </g>
+      );
+    };
+
     if (ann.kind === 'TRENDLINE') {
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
+      const clipped = clipSegmentToXBounds(a.x, a.y, b.x, b.y, -240, svgWidth + 240);
+      if (!clipped.visible && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          Math.max(a.x, b.x) < 0 ? 'left' : 'right',
+          ann.p2.price,
+          'Trend'
+        );
+      }
       return (
         <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
+            x1={clipped.x1}
+            y1={clipped.y1}
+            x2={clipped.x2}
+            y2={clipped.y2}
             stroke="transparent"
             strokeWidth={14}
             pointerEvents="stroke"
@@ -1730,10 +2074,10 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           />
           <g opacity={annOpacity}>
             <line
-              x1={a.x}
-              y1={a.y}
-              x2={b.x}
-              y2={b.y}
+              x1={clipped.x1}
+              y1={clipped.y1}
+              x2={clipped.x2}
+              y2={clipped.y2}
               stroke={strokeColor}
               strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
               strokeDasharray={dashArray}
@@ -1741,8 +2085,8 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
             />
             {ann.label && (
               <text
-                x={(a.x + b.x) / 2}
-                y={(a.y + b.y) / 2 - 7}
+                x={(clipped.x1 + clipped.x2) / 2}
+                y={(clipped.y1 + clipped.y2) / 2 - 7}
                 textAnchor="middle"
                 fill={strokeColor}
                 fontSize="11"
@@ -1795,24 +2139,34 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const b2Y = priceToY(ann.p2.price + ann.offsetPrice);
       if (!a || !b || a2Y === null || b2Y === null) return null;
 
-      const midX = (a.x + b.x) * 0.5;
-      const midParallelY = (a2Y + b2Y) * 0.5;
-      const midCenterY1 = (a.y + a2Y) * 0.5;
-      const midCenterY2 = (b.y + b2Y) * 0.5;
+      const baseSeg = clipSegmentToXBounds(a.x, a.y, b.x, b.y, -240, svgWidth + 240);
+      const offSeg = clipSegmentToXBounds(a.x, a2Y, b.x, b2Y, -240, svgWidth + 240);
+      if (!baseSeg.visible && !offSeg.visible && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          Math.max(a.x, b.x) < 0 ? 'left' : 'right',
+          ann.p2.price,
+          'Channel'
+        );
+      }
+
+      const midX = (baseSeg.x1 + baseSeg.x2) * 0.5;
+      const midParallelY = (offSeg.y1 + offSeg.y2) * 0.5;
+      const midCenterY1 = (baseSeg.y1 + offSeg.y1) * 0.5;
+      const midCenterY2 = (baseSeg.y2 + offSeg.y2) * 0.5;
 
       return (
         <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <g opacity={annOpacity}>
             <polygon
-              points={`${a.x},${a.y} ${b.x},${b.y} ${b.x},${b2Y} ${a.x},${a2Y}`}
+              points={`${baseSeg.x1},${baseSeg.y1} ${baseSeg.x2},${baseSeg.y2} ${offSeg.x2},${offSeg.y2} ${offSeg.x1},${offSeg.y1}`}
               fill={strokeColor}
               fillOpacity={isSelected ? 0.16 : 0.09}
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <line
-              x1={a.x}
+              x1={baseSeg.x1}
               y1={midCenterY1}
-              x2={b.x}
+              x2={baseSeg.x2}
               y2={midCenterY2}
               stroke={strokeColor}
               strokeOpacity={0.45}
@@ -1821,40 +2175,40 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <line
-              x1={a.x}
-              y1={a.y}
-              x2={b.x}
-              y2={b.y}
+              x1={baseSeg.x1}
+              y1={baseSeg.y1}
+              x2={baseSeg.x2}
+              y2={baseSeg.y2}
               stroke="transparent"
               strokeWidth={12}
               pointerEvents="stroke"
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <line
-              x1={a.x}
-              y1={a.y}
-              x2={b.x}
-              y2={b.y}
+              x1={baseSeg.x1}
+              y1={baseSeg.y1}
+              x2={baseSeg.x2}
+              y2={baseSeg.y2}
               stroke={strokeColor}
               strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
               strokeDasharray={dashArray}
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <line
-              x1={a.x}
-              y1={a2Y}
-              x2={b.x}
-              y2={b2Y}
+              x1={offSeg.x1}
+              y1={offSeg.y1}
+              x2={offSeg.x2}
+              y2={offSeg.y2}
               stroke="transparent"
               strokeWidth={12}
               pointerEvents="stroke"
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
             />
             <line
-              x1={a.x}
-              y1={a2Y}
-              x2={b.x}
-              y2={b2Y}
+              x1={offSeg.x1}
+              y1={offSeg.y1}
+              x2={offSeg.x2}
+              y2={offSeg.y2}
               stroke={strokeColor}
               strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
               strokeDasharray={dashArray}
@@ -1863,7 +2217,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
             {ann.label && (
               <text
                 x={midX}
-                y={Math.min((a.y + b.y) * 0.5, midParallelY) - 8}
+                y={Math.min((baseSeg.y1 + baseSeg.y2) * 0.5, midParallelY) - 8}
                 textAnchor="middle"
                 fill={strokeColor}
                 fontSize="11"
@@ -1927,19 +2281,29 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const len = Math.hypot(dx, dy);
-      const scale = len > 1 ? 2200 / len : 1;
-      const endX = a.x + dx * scale;
-      const endY = a.y + dy * scale;
+      const proj = projectInfiniteRayOrLine(a.x, a.y, b.x, b.y, false, svgWidth, svgHeight);
+      const clipped = clipSegmentToXBounds(
+        proj.x1,
+        proj.y1,
+        proj.x2,
+        proj.y2,
+        -240,
+        svgWidth + 240
+      );
+      if (!clipped.visible && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          Math.max(a.x, b.x) < 0 ? 'left' : 'right',
+          ann.p2.price,
+          'Ray'
+        );
+      }
       return (
         <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
-            x1={a.x}
-            y1={a.y}
-            x2={endX}
-            y2={endY}
+            x1={clipped.x1}
+            y1={clipped.y1}
+            x2={clipped.x2}
+            y2={clipped.y2}
             stroke="transparent"
             strokeWidth={14}
             pointerEvents="stroke"
@@ -1947,10 +2311,10 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           />
           <g opacity={annOpacity}>
             <line
-              x1={a.x}
-              y1={a.y}
-              x2={endX}
-              y2={endY}
+              x1={clipped.x1}
+              y1={clipped.y1}
+              x2={clipped.x2}
+              y2={clipped.y2}
               stroke={strokeColor}
               strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
               strokeDasharray={dashArray}
@@ -1958,8 +2322,8 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
             />
             {ann.label && (
               <text
-                x={b.x + 8}
-                y={b.y - 6}
+                x={Math.max(12, Math.min(b.x + 8, svgWidth - 80))}
+                y={Math.max(16, Math.min(b.y - 6, svgHeight - 16))}
                 fill={strokeColor}
                 fontSize="11"
                 fontWeight="700"
@@ -1998,9 +2362,20 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
-      const x = Math.min(a.x, b.x);
+      const rawMinX = Math.min(a.x, b.x);
+      const rawMaxX = Math.max(a.x, b.x);
+      if ((rawMaxX < -6 || rawMinX > svgWidth + 6) && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          rawMaxX < 0 ? 'left' : 'right',
+          ann.p2.price,
+          'Zone'
+        );
+      }
+      const clampedLeft = Math.max(-240, rawMinX);
+      const clampedRight = Math.min(svgWidth + 240, rawMaxX);
+      const x = clampedLeft;
       const y = Math.min(a.y, b.y);
-      const w = Math.max(Math.abs(b.x - a.x), 4);
+      const w = Math.max(clampedRight - clampedLeft, 4);
       const h = Math.max(Math.abs(b.y - a.y), 4);
       return (
         <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
@@ -2059,8 +2434,17 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
-      const leftX = Math.min(a.x, b.x);
-      const rightX = Math.max(a.x, b.x, leftX + 120);
+      const rawLeftX = Math.min(a.x, b.x);
+      const rawRightX = Math.max(a.x, b.x, rawLeftX + 120);
+      if ((rawRightX < -6 || rawLeftX > svgWidth + 6) && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          rawRightX < 0 ? 'left' : 'right',
+          ann.p2.price,
+          'Fib'
+        );
+      }
+      const leftX = Math.max(-240, rawLeftX);
+      const rightX = Math.min(svgWidth + 240, rawRightX);
       const diff = ann.p2.price - ann.p1.price;
       return (
         <g
@@ -2129,13 +2513,25 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
-      const x = Math.min(a.x, b.x);
+      const rawMinX = Math.min(a.x, b.x);
+      const rawMaxX = Math.max(a.x, b.x);
+      if ((rawMaxX < -6 || rawMinX > svgWidth + 6) && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          rawMaxX < 0 ? 'left' : 'right',
+          ann.p2.price,
+          'Range'
+        );
+      }
+      const x = Math.max(-240, rawMinX);
       const y = Math.min(a.y, b.y);
-      const w = Math.max(Math.abs(b.x - a.x), 4);
+      const w = Math.max(Math.min(svgWidth + 240, rawMaxX) - x, 4);
       const h = Math.max(Math.abs(b.y - a.y), 4);
       const diff = ann.p2.price - ann.p1.price;
       const pct = ann.p1.price !== 0 ? (diff / ann.p1.price) * 100 : 0;
-      const barCount = Math.max(1, Math.round(Math.abs(ann.p2.logical - ann.p1.logical)));
+      const barCount = Math.max(
+        1,
+        Math.round(Math.abs(resolveEffectiveLogical(ann.p2) - resolveEffectiveLogical(ann.p1)))
+      );
       const isUp = diff >= 0;
       const color = ann.color ?? (isUp ? '#16A34A' : '#EF4444');
       return (
@@ -2210,6 +2606,15 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
         .map((p) => anchorToPixel(p))
         .filter((p): p is { x: number; y: number } => p !== null);
       if (pts.length < 2) return null;
+      const minX = Math.min(...pts.map((p) => p.x));
+      const maxX = Math.max(...pts.map((p) => p.x));
+      if ((maxX < -6 || minX > svgWidth + 6) && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          maxX < 0 ? 'left' : 'right',
+          ann.points[ann.points.length - 1].price,
+          'Brush'
+        );
+      }
       const d = pts
         .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
         .join(' ');
@@ -2244,6 +2649,13 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       if (!pos) return null;
       const displayText = ann.label?.trim() ? ann.label : ann.text;
       const width = Math.max(displayText.length * 7 + 18, 66);
+      if ((pos.x + width < -6 || pos.x > svgWidth + 6) && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          pos.x < 0 ? 'left' : 'right',
+          ann.anchor.price,
+          displayText
+        );
+      }
       const fillColor = ann.color ?? '#0F172A';
       return (
         <g
@@ -2280,14 +2692,22 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
     if (ann.kind === 'HORIZONTAL_RAY') {
       const pos = anchorToPixel(ann.anchor);
       if (!pos) return null;
+      const startX = Math.max(-24, pos.x);
+      if (startX > svgWidth + 8 && !isPreview) {
+        return renderOffRangeEdgeBadge('right', ann.anchor.price, 'H-Ray');
+      }
       const textLabel = ann.label?.trim()
         ? `${ann.label.trim()} · ${ann.anchor.price.toFixed(2)}`
         : ann.anchor.price.toFixed(2);
       const pillW = Math.max(textLabel.length * 6.5 + 14, 58);
+      const pillX = Math.max(
+        10,
+        Math.min(pos.x + 12, Math.max(10, svgWidth - pillW - 10))
+      );
       return (
         <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
-            x1={pos.x}
+            x1={startX}
             x2={svgWidth}
             y1={pos.y}
             y2={pos.y}
@@ -2298,7 +2718,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           />
           <g opacity={annOpacity}>
             <line
-              x1={pos.x}
+              x1={startX}
               x2={svgWidth}
               y1={pos.y}
               y2={pos.y}
@@ -2308,7 +2728,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <rect
-              x={Math.min(pos.x + 12, Math.max(12, svgWidth - pillW - 10))}
+              x={pillX}
               y={pos.y - 22}
               width={pillW}
               height={17}
@@ -2318,7 +2738,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <text
-              x={Math.min(pos.x + 12, Math.max(12, svgWidth - pillW - 10)) + pillW / 2}
+              x={pillX + pillW / 2}
               y={pos.y - 10}
               textAnchor="middle"
               fill="#FFFFFF"
@@ -2331,7 +2751,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           </g>
           {showHandles && (
             <circle
-              cx={pos.x}
+              cx={Math.max(6, Math.min(pos.x, svgWidth - 6))}
               cy={pos.y}
               r={isSelected ? 5.2 : 3.6}
               fill="#FFFFFF"
@@ -2356,6 +2776,13 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const timeLabel =
         ann.label?.trim() ||
         (idx !== null && bars[idx] ? bars[idx].timeLabel : ann.anchor.timeKey || '');
+      if ((pos.x < -6 || pos.x > svgWidth + 6) && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          pos.x < 0 ? 'left' : 'right',
+          ann.anchor.price,
+          timeLabel || 'V-Line'
+        );
+      }
       const pillW = Math.max(timeLabel.length * 6.2 + 14, 54);
       const pillX = Math.max(4, Math.min(pos.x - pillW / 2, svgWidth - pillW - 4));
       return (
@@ -2533,15 +2960,11 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const len = Math.hypot(dx, dy);
-      const ux = len > 0.5 ? dx / len : 1;
-      const uy = len > 0.5 ? dy / len : 0;
-      const x1 = a.x - ux * 2600;
-      const y1 = a.y - uy * 2600;
-      const x2 = a.x + ux * 2600;
-      const y2 = a.y + uy * 2600;
+      const proj = projectInfiniteRayOrLine(a.x, a.y, b.x, b.y, true, svgWidth, svgHeight);
+      const x1 = proj.x1;
+      const y1 = proj.y1;
+      const x2 = proj.x2;
+      const y2 = proj.y2;
       return (
         <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
@@ -2567,8 +2990,8 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
             />
             {ann.label && (
               <text
-                x={(a.x + b.x) / 2}
-                y={(a.y + b.y) / 2 - 7}
+                x={Math.max(24, Math.min((a.x + b.x) / 2, svgWidth - 24))}
+                y={Math.max(16, Math.min((a.y + b.y) / 2 - 7, svgHeight - 16))}
                 textAnchor="middle"
                 fill={strokeColor}
                 fontSize="11"
@@ -2618,22 +3041,39 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
+      const clipped = clipSegmentToXBounds(a.x, a.y, b.x, b.y, -240, svgWidth + 240);
+      if (!clipped.visible && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          Math.max(a.x, b.x) < 0 ? 'left' : 'right',
+          ann.p2.price,
+          'Info'
+        );
+      }
       const diff = ann.p2.price - ann.p1.price;
       const pct = ann.p1.price !== 0 ? (diff / ann.p1.price) * 100 : 0;
-      const barCount = Math.max(0, Math.round(Math.abs(ann.p2.logical - ann.p1.logical)));
+      const barCount = Math.max(
+        0,
+        Math.round(Math.abs(resolveEffectiveLogical(ann.p2) - resolveEffectiveLogical(ann.p1)))
+      );
       const angleDeg = (Math.atan2(-(b.y - a.y), b.x - a.x) * 180) / Math.PI;
       const line1 = `${diff >= 0 ? '+' : ''}${diff.toFixed(2)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
       const line2 = `${barCount} bars · ${angleDeg.toFixed(1)}°`;
       const boxW = Math.max(line1.length * 6.5, line2.length * 6.5) + 18;
-      const boxX = Math.max(8, Math.min((a.x + b.x) / 2 - boxW / 2, svgWidth - boxW - 8));
-      const boxY = Math.max(8, Math.min((a.y + b.y) / 2 - 44, svgHeight - 46));
+      const boxX = Math.max(
+        8,
+        Math.min((clipped.x1 + clipped.x2) / 2 - boxW / 2, svgWidth - boxW - 8)
+      );
+      const boxY = Math.max(
+        8,
+        Math.min((clipped.y1 + clipped.y2) / 2 - 44, svgHeight - 46)
+      );
       return (
         <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
+            x1={clipped.x1}
+            y1={clipped.y1}
+            x2={clipped.x2}
+            y2={clipped.y2}
             stroke="transparent"
             strokeWidth={14}
             pointerEvents="stroke"
@@ -2641,10 +3081,10 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
           />
           <g opacity={annOpacity}>
             <line
-              x1={a.x}
-              y1={a.y}
-              x2={b.x}
-              y2={b.y}
+              x1={clipped.x1}
+              y1={clipped.y1}
+              x2={clipped.x2}
+              y2={clipped.y2}
               stroke={strokeColor}
               strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
               strokeDasharray={dashArray}
@@ -2713,6 +3153,14 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
+      const clipped = clipSegmentToXBounds(a.x, a.y, b.x, b.y, -240, svgWidth + 240);
+      if (!clipped.visible && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          Math.max(a.x, b.x) < 0 ? 'left' : 'right',
+          ann.p2.price,
+          'Angle'
+        );
+      }
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.hypot(dx, dy);
@@ -2732,10 +3180,10 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       return (
         <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <line
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
+            x1={clipped.x1}
+            y1={clipped.y1}
+            x2={clipped.x2}
+            y2={clipped.y2}
             stroke="transparent"
             strokeWidth={14}
             pointerEvents="stroke"
@@ -2766,10 +3214,10 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
               />
             )}
             <line
-              x1={a.x}
-              y1={a.y}
-              x2={b.x}
-              y2={b.y}
+              x1={clipped.x1}
+              y1={clipped.y1}
+              x2={clipped.x2}
+              y2={clipped.y2}
               stroke={strokeColor}
               strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
               strokeDasharray={dashArray}
@@ -2827,9 +3275,21 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const a = anchorToPixel(ann.p1);
       const b = anchorToPixel(ann.p2);
       if (!a || !b) return null;
+      const effLog1 = resolveEffectiveLogical(ann.p1);
+      const effLog2 = resolveEffectiveLogical(ann.p2);
+      if (
+        (Math.max(a.x, b.x) < -6 || Math.min(a.x, b.x) > svgWidth + 6) &&
+        !isPreview
+      ) {
+        return renderOffRangeEdgeBadge(
+          Math.max(a.x, b.x) < 0 ? 'left' : 'right',
+          ann.p2.price,
+          'Reg'
+        );
+      }
       const reg = computeLinearRegressionChannel(
-        ann.p1.logical,
-        ann.p2.logical,
+        effLog1,
+        effLog2,
         ann.p1.price,
         ann.p2.price,
         bars
@@ -2950,22 +3410,30 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
       const b = anchorToPixel(ann.p2);
       const flatY = priceToY(ann.flatPrice);
       if (!a || !b || flatY === null) return null;
-      const midX = (a.x + b.x) * 0.5;
-      const mid1Y = (a.y + flatY) * 0.5;
-      const mid2Y = (b.y + flatY) * 0.5;
+      const baseSeg = clipSegmentToXBounds(a.x, a.y, b.x, b.y, -240, svgWidth + 240);
+      if (!baseSeg.visible && !isPreview) {
+        return renderOffRangeEdgeBadge(
+          Math.max(a.x, b.x) < 0 ? 'left' : 'right',
+          ann.flatPrice,
+          'Flat Ch'
+        );
+      }
+      const midX = (baseSeg.x1 + baseSeg.x2) * 0.5;
+      const mid1Y = (baseSeg.y1 + flatY) * 0.5;
+      const mid2Y = (baseSeg.y2 + flatY) * 0.5;
       return (
         <g key={ann.id} data-drawing-item="true" className={interactiveCls}>
           <g opacity={annOpacity}>
             <polygon
-              points={`${a.x},${a.y} ${b.x},${b.y} ${b.x},${flatY} ${a.x},${flatY}`}
+              points={`${baseSeg.x1},${baseSeg.y1} ${baseSeg.x2},${baseSeg.y2} ${baseSeg.x2},${flatY} ${baseSeg.x1},${flatY}`}
               fill={strokeColor}
               fillOpacity={isSelected ? 0.16 : 0.09}
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <line
-              x1={a.x}
+              x1={baseSeg.x1}
               y1={mid1Y}
-              x2={b.x}
+              x2={baseSeg.x2}
               y2={mid2Y}
               stroke={strokeColor}
               strokeOpacity={0.45}
@@ -2974,29 +3442,29 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <line
-              x1={a.x}
-              y1={a.y}
-              x2={b.x}
-              y2={b.y}
+              x1={baseSeg.x1}
+              y1={baseSeg.y1}
+              x2={baseSeg.x2}
+              y2={baseSeg.y2}
               stroke="transparent"
               strokeWidth={12}
               pointerEvents="stroke"
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <line
-              x1={a.x}
-              y1={a.y}
-              x2={b.x}
-              y2={b.y}
+              x1={baseSeg.x1}
+              y1={baseSeg.y1}
+              x2={baseSeg.x2}
+              y2={baseSeg.y2}
               stroke={strokeColor}
               strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
               strokeDasharray={dashArray}
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'move')}
             />
             <line
-              x1={a.x}
+              x1={baseSeg.x1}
               y1={flatY}
-              x2={b.x}
+              x2={baseSeg.x2}
               y2={flatY}
               stroke="transparent"
               strokeWidth={12}
@@ -3004,9 +3472,9 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
               onPointerDown={(e) => startAnnotationDrag(e, ann, 'offset')}
             />
             <line
-              x1={a.x}
+              x1={baseSeg.x1}
               y1={flatY}
-              x2={b.x}
+              x2={baseSeg.x2}
               y2={flatY}
               stroke={strokeColor}
               strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
@@ -3016,7 +3484,7 @@ export const ChartDrawingCanvasLayer: React.FC<CanvasLayerProps> = ({
             {ann.label && (
               <text
                 x={midX}
-                y={Math.min(a.y, b.y, flatY) - 8}
+                y={Math.min(baseSeg.y1, baseSeg.y2, flatY) - 8}
                 textAnchor="middle"
                 fill={strokeColor}
                 fontSize="11"

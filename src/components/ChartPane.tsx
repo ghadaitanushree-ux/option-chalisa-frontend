@@ -51,6 +51,7 @@ import {
   ChartThemeMode,
   PaneSymbolMarketSnapshot,
   QUICK_TIMEFRAMES,
+  TF_SECONDS,
   VALID_DATE_RE,
   buildFallbackSymbolSnapshot,
   chartTimeToKey,
@@ -286,7 +287,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     ? activeExpiry.id
     : 'SPOT';
 
-  const annotationScopeKey = `${pane.symbol.toUpperCase()}|${pane.instrumentMode}|${contractScopeId}|${pane.timeframe}`;
+  // Scope drawings per symbol + instrument + contract (shared across ALL timeframes)
+  const annotationScopeKey = `${pane.symbol.toUpperCase()}|${pane.instrumentMode}|${contractScopeId}`;
 
   const scopedAnnotations = useMemo(() => {
     if (pane.annotationsByKey) {
@@ -2215,6 +2217,19 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             const src = scopedAnnotations.find((a) => a.id === id);
             if (!src) return;
             const cloneId = `ann-${Date.now()}`;
+            const timeShiftSec = 3 * TF_SECONDS[pane.timeframe];
+            const cloneAnchor = (
+              pt: { logical: number; price: number; timeSec?: number; timeKey?: string },
+              priceMult = 1
+            ) => ({
+              logical: pt.logical + 3,
+              price:
+                priceMult === 1
+                  ? pt.price
+                  : Number((pt.price * priceMult).toFixed(2)),
+              timeSec:
+                pt.timeSec !== undefined ? pt.timeSec + timeShiftSec : undefined,
+            });
             let cloned: ChartAnnotation;
             if (src.kind === 'HORIZONTAL') {
               cloned = { ...src, id: cloneId, price: Number((src.price * 1.002).toFixed(2)) };
@@ -2227,29 +2242,23 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               cloned = {
                 ...src,
                 id: cloneId,
-                anchor: {
-                  logical: src.anchor.logical + 3,
-                  price:
-                    src.kind === 'VERTICAL'
-                      ? src.anchor.price
-                      : Number((src.anchor.price * 1.001).toFixed(2)),
-                },
+                anchor: cloneAnchor(
+                  src.anchor,
+                  src.kind === 'VERTICAL' ? 1 : 1.001
+                ),
               };
             } else if (src.kind === 'BRUSH') {
               cloned = {
                 ...src,
                 id: cloneId,
-                points: src.points.map((pt) => ({
-                  logical: pt.logical + 3,
-                  price: pt.price,
-                })),
+                points: src.points.map((pt) => cloneAnchor(pt)),
               };
             } else {
               cloned = {
                 ...src,
                 id: cloneId,
-                p1: { logical: src.p1.logical + 3, price: src.p1.price },
-                p2: { logical: src.p2.logical + 3, price: src.p2.price },
+                p1: cloneAnchor(src.p1),
+                p2: cloneAnchor(src.p2),
               };
             }
             updateScopedAnnotations((prevList) => [...prevList, cloned]);

@@ -1426,6 +1426,21 @@ export function computeAutoFlatChannelPrice(
 
 export const CHART_ANNOTATIONS_STORAGE_KEY = 'option_chalisa_chart_annotations_v1';
 
+export function normalizeChartAnnotationScopeKey(rawKey: string): string {
+  const parts = rawKey.split('|');
+  if (
+    parts.length === 4 &&
+    ALL_TIMEFRAMES.includes(parts[3] as CandleTimeframe)
+  ) {
+    return `${parts[0].toUpperCase()}|${parts[1]}|${parts[2]}`;
+  }
+  if (parts.length >= 1 && parts[0]) {
+    parts[0] = parts[0].toUpperCase();
+    return parts.join('|');
+  }
+  return rawKey;
+}
+
 export function loadPersistedChartAnnotationsMap<T = unknown>(): Record<string, T[]> {
   try {
     const raw = window.localStorage.getItem(CHART_ANNOTATIONS_STORAGE_KEY);
@@ -1435,9 +1450,24 @@ export function loadPersistedChartAnnotationsMap<T = unknown>(): Record<string, 
       return {};
     }
     const clean: Record<string, T[]> = {};
+    const seenIdsByKey = new Map<string, Set<string>>();
+
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (Array.isArray(v)) {
-        clean[k] = v as T[];
+      if (!Array.isArray(v)) continue;
+      const normKey = normalizeChartAnnotationScopeKey(k);
+      if (!clean[normKey]) {
+        clean[normKey] = [];
+        seenIdsByKey.set(normKey, new Set<string>());
+      }
+      const seen = seenIdsByKey.get(normKey)!;
+      for (const item of v) {
+        const itemId =
+          item && typeof item === 'object' && 'id' in (item as Record<string, unknown>)
+            ? String((item as Record<string, unknown>).id)
+            : '';
+        if (itemId && seen.has(itemId)) continue;
+        if (itemId) seen.add(itemId);
+        clean[normKey].push(item as T);
       }
     }
     return clean;
@@ -1453,7 +1483,7 @@ export function persistChartAnnotationsMap<T = unknown>(
     const pruned: Record<string, T[]> = {};
     for (const [k, v] of Object.entries(map)) {
       if (Array.isArray(v) && v.length > 0) {
-        pruned[k] = v;
+        pruned[normalizeChartAnnotationScopeKey(k)] = v;
       }
     }
     window.localStorage.setItem(
