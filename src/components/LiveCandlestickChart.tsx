@@ -465,6 +465,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         {
           timestampMs: now,
           symbol: symUpper,
+          spot,
           totalCeOi,
           totalPeOi,
           totalCeOiChg,

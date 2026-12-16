@@ -33,7 +33,7 @@ export const MARKET_BIAS_INDICES: MarketBiasIndexSymbol[] = [
   'BANKEX',
 ];
 
-export const MARKET_BIAS_INTERVALS: MarketBiasInterval[] = ['5m', '10m', '15m', '1H'];
+export const MARKET_BIAS_INTERVALS: MarketBiasInterval[] = ['5m', '15m', '1H'];
 
 export interface ConstituentSeed {
   symbol: string;
@@ -71,6 +71,7 @@ export interface ContributionSeriesPoint {
 export interface OiIvHistogramBucket {
   bucketSec: number;
   label: string;
+  spotPrice: number;      // Index / Spot price at bucket close
   ceOiDelta: number;      // + added, - unwound (contracts)
   peOiDelta: number;      // + added, - unwound (contracts)
   netOiFlow: number;      // peOiDelta - ceOiDelta (+ bullish writing, - bearish writing)
@@ -93,6 +94,7 @@ export interface LiveBiasTickSample {
 export interface LiveChainHistorySample {
   timestampMs: number;
   symbol: string;
+  spot?: number;
   totalCeOi: number;
   totalPeOi: number;
   totalCeOiChg: number;
@@ -625,9 +627,57 @@ export function buildMarketBiasSummary(params: {
     }
   }
 
-  // 3. Build OI & IV Change Histogram for selected interval (5m, 10m, 15m, 1H)
+  // 3. Build OI & IV Change Series for selected interval (5m, 15m, 1H)
   const stepSec = intervalToSec(interval);
-  const bucketCount = interval === '1H' ? 7 : interval === '15m' ? 14 : 12;
+  const bucketCount = interval === '1H' ? 7 : interval === '15m' ? 14 : 15;
+
+  const resolveBucketSpotPrice = (
+    targetSec: number,
+    isLatestBucket: boolean,
+    capturedSpot?: number
+  ): number => {
+    if (capturedSpot && capturedSpot > 0) {
+      return Number(capturedSpot.toFixed(2));
+    }
+    if (isLatestBucket) {
+      return Number(indexSpot.toFixed(2));
+    }
+    if (usableIntradayBars.length > 0) {
+      let bestBar = usableIntradayBars[0];
+      let bestDiff = Math.abs(bestBar.timeSec - targetSec);
+      for (const bar of usableIntradayBars) {
+        const diff = Math.abs(bar.timeSec - targetSec);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestBar = bar;
+        }
+      }
+      if (bestDiff <= Math.max(stepSec * 2, 1800)) {
+        return Number(bestBar.close.toFixed(2));
+      }
+    }
+    if (contributionSeries.length > 0) {
+      let bestPt = contributionSeries[0];
+      let bestDiff = Math.abs(bestPt.timeSec - targetSec);
+      for (const pt of contributionSeries) {
+        const diff = Math.abs(pt.timeSec - targetSec);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestPt = pt;
+        }
+      }
+      return Number(bestPt.indexSpot.toFixed(2));
+    }
+    const progress =
+      effectiveEndSec > sessionStartSec
+        ? Math.max(
+            0,
+            Math.min(1, (targetSec - sessionStartSec) / (effectiveEndSec - sessionStartSec))
+          )
+        : 1;
+    const interpolated = indexPrevClose + (indexSpot - indexPrevClose) * progress;
+    return Number(interpolated.toFixed(2));
+  };
 
   let realTotalCeOiChg = 0;
   let realTotalPeOiChg = 0;
@@ -670,6 +720,7 @@ export function buildMarketBiasSummary(params: {
     const bStartSec = latestBucketStartSec - i * stepSec;
     const bEndSec = bStartSec + stepSec;
     const idxFromStart = bucketCount - 1 - i;
+    const isLatest = i === 0;
 
     // Check if we captured real live option chain snapshots in both start & end of this bucket
     const prevSample = [...symbolLiveChainSamples]
@@ -695,6 +746,7 @@ export function buildMarketBiasSummary(params: {
       histogramBuckets.push({
         bucketSec: bStartSec,
         label: formatHmIst(bStartSec),
+        spotPrice: resolveBucketSpotPrice(bEndSec, isLatest, currSample.spot),
         ceOiDelta,
         peOiDelta,
         netOiFlow: peOiDelta - ceOiDelta,
@@ -712,7 +764,6 @@ export function buildMarketBiasSummary(params: {
     // Reconstruct deterministic bucket anchored to real chain OI Change & IV regime
     const seedA = hashSeed(`${indexSymbol}-${interval}-oi-${bStartSec}`);
     const seedB = hashSeed(`${indexSymbol}-${interval}-iv-${bStartSec}`);
-    const isLatest = i === 0;
     const waveA = (seedA - 0.42) * 1.4;
     const waveB = (seedB - 0.44) * 1.4;
 
@@ -758,6 +809,7 @@ export function buildMarketBiasSummary(params: {
     histogramBuckets.push({
       bucketSec: bStartSec,
       label: formatHmIst(bStartSec),
+      spotPrice: resolveBucketSpotPrice(bEndSec, isLatest),
       ceOiDelta,
       peOiDelta,
       netOiFlow: peOiDelta - ceOiDelta,
