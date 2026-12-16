@@ -5,6 +5,7 @@ import {
   FeedConfig,
   FeedMode,
   LiveConnectionStatus,
+  LiveQuoteSnapshot,
   OptionChainRow,
   OptionType,
   TradeSide,
@@ -42,6 +43,8 @@ interface FloatingChartWindowProps {
   liveStatus: LiveConnectionStatus;
   chartTarget: ChartSelectionTarget | null;
   onAddLeg: (side: TradeSide, type: OptionType, strike: number, ltp: number) => void;
+  liveQuotesBySymbol?: Record<string, LiveQuoteSnapshot>;
+  onSyncSymbols?: (symbols: string[]) => void;
 }
 
 export const FloatingChartWindow: React.FC<FloatingChartWindowProps> = ({
@@ -70,6 +73,8 @@ export const FloatingChartWindow: React.FC<FloatingChartWindowProps> = ({
   liveStatus,
   chartTarget,
   onAddLeg,
+  liveQuotesBySymbol,
+  onSyncSymbols,
 }) => {
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({
     x: 0,
@@ -217,6 +222,8 @@ export const FloatingChartWindow: React.FC<FloatingChartWindowProps> = ({
             liveStatus={liveStatus}
             chartTarget={chartTarget}
             onAddLeg={onAddLeg}
+            liveQuotesBySymbol={liveQuotesBySymbol}
+            onSyncSymbols={onSyncSymbols}
             variant="floating"
             windowControls={{
               isMaximized,

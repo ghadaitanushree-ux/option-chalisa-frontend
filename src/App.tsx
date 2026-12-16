@@ -3412,6 +3412,8 @@ export default function App() {
                     handleAddLeg(side, type, strike, ltp);
                     setIsBasketOpen(true);
                   }}
+                  liveQuotesBySymbol={liveQuotesBySymbol}
+                  onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
                 />
               </ErrorBoundary>
             )}
@@ -3695,6 +3697,8 @@ export default function App() {
           handleAddLeg(side, type, strike, ltp);
           setIsBasketOpen(true);
         }}
+        liveQuotesBySymbol={liveQuotesBySymbol}
+        onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
       />
 
       <FeedConfigModal

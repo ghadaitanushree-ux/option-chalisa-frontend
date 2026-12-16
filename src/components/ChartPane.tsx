@@ -139,6 +139,7 @@ interface ChartPaneProps {
   onAddLeg: (side: TradeSide, type: OptionType, strike: number, ltp: number) => void;
   onExpandSingle?: () => void;
   fitNonce?: number;
+  onActiveBarsChange?: (symbol: string, bars: CandleBar[]) => void;
 }
 
 export const ChartPane: React.FC<ChartPaneProps> = ({
@@ -169,6 +170,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   onAddLeg,
   onExpandSingle,
   fitNonce = 0,
+  onActiveBarsChange,
 }) => {
   const isDark = theme === 'dark';
 
@@ -918,6 +920,13 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     candleState.seriesKey === seriesKey ? candleState.bars : EMPTY_BARS;
   const candleSource =
     candleState.seriesKey === seriesKey ? candleState.source : 'EMPTY';
+
+  useEffect(() => {
+    if (!isActive || !onActiveBarsChange) return;
+    if (pane.instrumentMode === 'SPOT') {
+      onActiveBarsChange(pane.symbol, candles);
+    }
+  }, [isActive, onActiveBarsChange, pane.symbol, pane.instrumentMode, candles]);
 
   // Compute all active indicator series values
   const indicatorValuesMap = useMemo(() => {

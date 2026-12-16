@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  BarChart3,
   Columns2,
   Columns3,
   ExternalLink,
@@ -19,6 +20,7 @@ import {
   FeedConfig,
   FeedMode,
   LiveConnectionStatus,
+  LiveQuoteSnapshot,
   OptionChainRow,
   OptionType,
   TradeSide,
@@ -26,6 +28,7 @@ import {
 import { FnoInstrument } from '../data/fnoInstruments';
 import { getATMStrike } from '../utils/strategyMath';
 import {
+  CandleBar,
   CandleInstrumentMode,
   CandleTimeframe,
   ChartIndicatorConfig,
@@ -34,8 +37,14 @@ import {
   ChartThemeMode,
   DEFAULT_PANE_INDICATORS,
   DRAWING_SHORTCUT_MAP,
+  LiveBiasTickSample,
+  LiveChainHistorySample,
+  MARKET_BIAS_INDICES,
+  MarketBiasIndexSymbol,
   QUICK_TIMEFRAMES,
+  buildMarketBiasSummary,
   formatIndicatorLabel,
+  getTop15ConstituentSymbols,
   loadPersistedChartAnnotationsMap,
   loadPinnedTimeframes,
   loadSavedChartTimeframe,
@@ -43,11 +52,13 @@ import {
   persistChartAnnotationsMap,
   persistChartTimeframe,
   persistPinnedTimeframes,
+  resolveMarketBiasIndex,
 } from '../utils/chartEngine';
 import { ChartAnnotation, DrawingTool, DrawingToolbar } from './ChartDrawingOverlay';
 import { ChartPane, ChartPaneConfig } from './ChartPane';
 import { SmartTimeframeDropdown } from './SmartTimeframeDropdown';
 import { IndicatorsModal } from './IndicatorsModal';
+import { MarketBiasPanel } from './MarketBiasPanel';
 
 export type { ChartSelectionTarget, CandleInstrumentMode, CandleTimeframe };
 
@@ -78,6 +89,8 @@ interface LiveCandlestickChartProps {
   liveStatus: LiveConnectionStatus;
   chartTarget: ChartSelectionTarget | null;
   onAddLeg: (side: TradeSide, type: OptionType, strike: number, ltp: number) => void;
+  liveQuotesBySymbol?: Record<string, LiveQuoteSnapshot>;
+  onSyncSymbols?: (symbols: string[]) => void;
   variant?: 'embedded' | 'floating';
   windowControls?: FloatingWindowControls;
 }
@@ -112,6 +125,8 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
   liveStatus,
   chartTarget,
   onAddLeg,
+  liveQuotesBySymbol = {},
+  onSyncSymbols,
   variant = 'embedded',
   windowControls,
 }) => {
@@ -213,6 +228,21 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
   const [lockAllDrawings, setLockAllDrawings] = useState<boolean>(false);
   const [hideDrawings, setHideDrawings] = useState<boolean>(false);
   const [isIndicatorsOpen, setIsIndicatorsOpen] = useState<boolean>(false);
+  const [isMarketBiasOpen, setIsMarketBiasOpen] = useState<boolean>(false);
+  const [isMarketBiasExpanded, setIsMarketBiasExpanded] = useState<boolean>(false);
+  const [biasIndexSymbol, setBiasIndexSymbol] = useState<MarketBiasIndexSymbol>(() =>
+    resolveMarketBiasIndex(symbol)
+  );
+  const [activeBarsState, setActiveBarsState] = useState<{
+    symbol: string;
+    bars: CandleBar[];
+  }>({ symbol, bars: [] });
+  const [liveChainHistory, setLiveChainHistory] = useState<
+    LiveChainHistorySample[]
+  >([]);
+  const [liveBiasHistory, setLiveBiasHistory] = useState<
+    LiveBiasTickSample[]
+  >([]);
   const [fitNonce, setFitNonce] = useState<number>(0);
   const [showFullscreenNotice, setShowFullscreenNotice] = useState<boolean>(true);
   const [istClock, setIstClock] = useState<string>(() =>
@@ -359,6 +389,127 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
 
   const activePane =
     visiblePanes.find((p) => p.id === activePaneId) ?? visiblePanes[0];
+
+  // Auto-sync Market Bias index when active pane switches to another index
+  useEffect(() => {
+    const upper = activePane.symbol.toUpperCase();
+    if ((MARKET_BIAS_INDICES as string[]).includes(upper)) {
+      setBiasIndexSymbol(upper as MarketBiasIndexSymbol);
+    }
+  }, [activePane.symbol]);
+
+  const activePcr = useMemo(() => {
+    if (chain.length === 0) return 1.0;
+    let totalCe = 0;
+    let totalPe = 0;
+    for (const r of chain) {
+      totalCe += r.call.oi;
+      totalPe += r.put.oi;
+    }
+    return totalCe > 0 ? Number((totalPe / totalCe).toFixed(2)) : 1.0;
+  }, [chain]);
+
+  // Capture rolling Option Chain snapshots for real-time 5m/10m/15m/1H OI & IV change diffs
+  useEffect(() => {
+    if (chain.length === 0 || spot <= 0) return;
+    let totalCeOi = 0;
+    let totalPeOi = 0;
+    let totalCeOiChg = 0;
+    let totalPeOiChg = 0;
+    for (const r of chain) {
+      totalCeOi += r.call.oi;
+      totalPeOi += r.put.oi;
+      totalCeOiChg += r.call.oiChange;
+      totalPeOiChg += r.put.oiChange;
+    }
+    const atmRow = chain.find((r) => r.strike === atm) || chain[0];
+    const atmCeIv = atmRow?.call.iv ?? 14.8;
+    const atmPeIv = atmRow?.put.iv ?? 15.0;
+    const atmIv = Number(((atmCeIv + atmPeIv) / 2).toFixed(2));
+    const symUpper = symbol.toUpperCase();
+
+    setLiveChainHistory((prev) => {
+      const now = Date.now();
+      const last = prev[prev.length - 1];
+      if (last && last.symbol === symUpper && now - last.timestampMs < 20000) {
+        return prev;
+      }
+      return [
+        ...prev.slice(-140),
+        {
+          timestampMs: now,
+          symbol: symUpper,
+          totalCeOi,
+          totalPeOi,
+          totalCeOiChg,
+          totalPeOiChg,
+          atmCeIv,
+          atmPeIv,
+          atmIv,
+        },
+      ];
+    });
+  }, [chain, spot, atm, symbol]);
+
+  // Capture live Top-15 weighted contribution ticks when Market Bias is open
+  useEffect(() => {
+    if (!isMarketBiasOpen) return;
+    const snap = buildMarketBiasSummary({
+      indexSymbol: biasIndexSymbol,
+      interval: '5m',
+      activePaneSymbol: activePane.symbol,
+      activeSpot: spot,
+      activePrevClose: prevClose,
+      chain,
+      pcr: activePcr,
+      instruments,
+      liveQuotesBySymbol,
+      feedMode,
+    });
+    setLiveBiasHistory((prev) => {
+      const now = Date.now();
+      const last = prev[prev.length - 1];
+      if (last && now - last.timestampMs < 25000) return prev;
+      return [
+        ...prev.slice(-120),
+        {
+          timestampMs: now,
+          contributionPts: snap.totalContributionPts,
+          contributionPct: snap.totalWeightedPct,
+          indexSpot: snap.indexSpot,
+        },
+      ];
+    });
+  }, [
+    isMarketBiasOpen,
+    biasIndexSymbol,
+    activePane.symbol,
+    spot,
+    prevClose,
+    chain,
+    activePcr,
+    instruments,
+    liveQuotesBySymbol,
+    feedMode,
+  ]);
+
+  // Sync Top 15 heavyweight live quotes when Market Bias is opened in LIVE mode
+  useEffect(() => {
+    if (!isMarketBiasOpen || feedMode !== 'LIVE' || !onSyncSymbols) return;
+    const syms = getTop15ConstituentSymbols(biasIndexSymbol);
+    onSyncSymbols(syms);
+    const timer = window.setInterval(() => {
+      onSyncSymbols(syms);
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [isMarketBiasOpen, feedMode, onSyncSymbols, biasIndexSymbol]);
+
+  const handleActiveBarsChange = useCallback(
+    (barsSymbol: string, bars: CandleBar[]) => {
+      setActiveBarsState({ symbol: barsSymbol, bars });
+    },
+    []
+  );
 
   const handleUpdatePane = useCallback(
     (paneId: string, updater: (prev: ChartPaneConfig) => ChartPaneConfig) => {
@@ -664,6 +815,29 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
             <span>OI Profile</span>
           </label>
 
+          <button
+            type="button"
+            onClick={() => setIsMarketBiasOpen((v) => !v)}
+            aria-pressed={isMarketBiasOpen}
+            aria-expanded={isMarketBiasOpen}
+            title="Open One Glance Market Bias (Top 15 Heavyweight Contribution Line + 5m/10m/15m/1H OI & IV Histograms)"
+            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              isMarketBiasOpen
+                ? 'border-[#f97316] bg-[#f97316] text-white shadow-2xs'
+                : isDark
+                ? 'border-slate-700 bg-[#1e2532] text-slate-100 hover:border-[#f97316] hover:text-[#fb923c]'
+                : 'border-slate-300 bg-white text-slate-800 hover:border-[#f97316] hover:bg-orange-50 hover:text-[#ea580c]'
+            }`}
+          >
+            <BarChart3
+              className={`h-3.5 w-3.5 ${
+                isMarketBiasOpen ? 'text-white' : 'text-[#f97316]'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Market Bias</span>
+          </button>
+
           {activeScannerLinkedIds.length > 0 && (
             <button
               type="button"
@@ -762,78 +936,112 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         </div>
       </div>
 
-      {/* Main Workspace: Left Vertical Drawing Rail + 1/2/3/4 Multi-Pane Chart Grid */}
-      <div className="flex min-h-0 flex-1">
-        <DrawingToolbar
-          activeTool={activeTool}
-          onSelectTool={setActiveTool}
-          annotationsCount={activePane.annotations.length}
-          magnetEnabled={magnetEnabled}
-          onToggleMagnet={() => setMagnetEnabled((p) => !p)}
-          lockAll={lockAllDrawings}
-          onToggleLockAll={() => setLockAllDrawings((p) => !p)}
-          hideDrawings={hideDrawings}
-          onToggleHideDrawings={() => setHideDrawings((p) => !p)}
-          onFitContent={() => {
-            setFitNonce((n) => n + 1);
-          }}
-          onClearAll={() =>
-            handleUpdatePane(activePane.id, (prev) => {
-              const nextMap = { ...(prev.annotationsByKey ?? {}) };
-              if (prev.activeAnnotationKey) {
-                nextMap[prev.activeAnnotationKey] = [];
-              }
-              return {
-                ...prev,
-                annotations: [],
-                annotationsByKey: nextMap,
-              };
-            })
-          }
-          theme={theme}
-        />
-
+      {/* Main Workspace: Left Vertical Drawing Rail + Multi-Pane Chart Grid + Optional Market Bias Sub-View */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
-          className={`grid min-h-0 flex-1 gap-1.5 p-1.5 ${gridClass} ${
-            isDark ? 'bg-[#080b10]' : 'bg-slate-100'
-          }`}
+          className={
+            isMarketBiasOpen && isMarketBiasExpanded
+              ? 'hidden'
+              : 'flex min-h-0 min-w-0 flex-1'
+          }
         >
-          {visiblePanes.map((pane) => (
-            <ChartPane
-              key={pane.id}
-              pane={pane}
-              isActive={pane.id === activePane.id}
-              isOnlyPane={layoutMode === '1'}
-              theme={theme}
-              activeTool={activeTool}
-              magnetEnabled={magnetEnabled}
-              lockAllDrawings={lockAllDrawings}
-              hideDrawings={hideDrawings}
-              pinnedTimeframes={pinnedTimeframes}
-              onTogglePinTimeframe={handleTogglePinTimeframe}
-              instruments={instruments}
-              appSymbol={symbol}
-              appSpot={spot}
-              appPrevClose={prevClose}
-              appFutPrice={futPrice}
-              appChain={chain}
-              appExpiries={expiries}
-              appSelectedExpiryId={selectedExpiryId}
-              feedMode={feedMode}
-              feedConfig={feedConfig}
-              liveStatus={liveStatus}
-              onActivate={() => setActivePaneId(pane.id)}
-              onUpdatePane={handleUpdatePane}
-              onFinishTool={() => setActiveTool('CROSSHAIR')}
-              onAddLeg={onAddLeg}
-              fitNonce={fitNonce}
-              onExpandSingle={() => {
-                setActivePaneId(pane.id);
-                setLayoutMode('1');
-              }}
-            />
-          ))}
+          <DrawingToolbar
+            activeTool={activeTool}
+            onSelectTool={setActiveTool}
+            annotationsCount={activePane.annotations.length}
+            magnetEnabled={magnetEnabled}
+            onToggleMagnet={() => setMagnetEnabled((p) => !p)}
+            lockAll={lockAllDrawings}
+            onToggleLockAll={() => setLockAllDrawings((p) => !p)}
+            hideDrawings={hideDrawings}
+            onToggleHideDrawings={() => setHideDrawings((p) => !p)}
+            onFitContent={() => {
+              setFitNonce((n) => n + 1);
+            }}
+            onClearAll={() =>
+              handleUpdatePane(activePane.id, (prev) => {
+                const nextMap = { ...(prev.annotationsByKey ?? {}) };
+                if (prev.activeAnnotationKey) {
+                  nextMap[prev.activeAnnotationKey] = [];
+                }
+                return {
+                  ...prev,
+                  annotations: [],
+                  annotationsByKey: nextMap,
+                };
+              })
+            }
+            theme={theme}
+          />
+
+          <div
+            className={`grid min-h-0 min-w-0 flex-1 gap-1.5 p-1.5 ${gridClass} ${
+              isDark ? 'bg-[#080b10]' : 'bg-slate-100'
+            }`}
+          >
+            {visiblePanes.map((pane) => (
+              <ChartPane
+                key={pane.id}
+                pane={pane}
+                isActive={pane.id === activePane.id}
+                isOnlyPane={layoutMode === '1'}
+                theme={theme}
+                activeTool={activeTool}
+                magnetEnabled={magnetEnabled}
+                lockAllDrawings={lockAllDrawings}
+                hideDrawings={hideDrawings}
+                pinnedTimeframes={pinnedTimeframes}
+                onTogglePinTimeframe={handleTogglePinTimeframe}
+                instruments={instruments}
+                appSymbol={symbol}
+                appSpot={spot}
+                appPrevClose={prevClose}
+                appFutPrice={futPrice}
+                appChain={chain}
+                appExpiries={expiries}
+                appSelectedExpiryId={selectedExpiryId}
+                feedMode={feedMode}
+                feedConfig={feedConfig}
+                liveStatus={liveStatus}
+                onActivate={() => setActivePaneId(pane.id)}
+                onUpdatePane={handleUpdatePane}
+                onFinishTool={() => setActiveTool('CROSSHAIR')}
+                onAddLeg={onAddLeg}
+                fitNonce={fitNonce}
+                onActiveBarsChange={handleActiveBarsChange}
+                onExpandSingle={() => {
+                  setActivePaneId(pane.id);
+                  setLayoutMode('1');
+                }}
+              />
+            ))}
+          </div>
         </div>
+
+        {isMarketBiasOpen && (
+          <MarketBiasPanel
+            theme={theme}
+            indexSymbol={biasIndexSymbol}
+            onChangeIndexSymbol={setBiasIndexSymbol}
+            activePaneSymbol={activeBarsState.symbol || activePane.symbol}
+            activeSpot={spot}
+            activePrevClose={prevClose}
+            chain={chain}
+            pcr={activePcr}
+            instruments={instruments}
+            liveQuotesBySymbol={liveQuotesBySymbol}
+            feedMode={feedMode}
+            activeBars={activeBarsState.bars}
+            liveBiasHistory={liveBiasHistory}
+            liveChainHistory={liveChainHistory}
+            isExpanded={isMarketBiasExpanded}
+            onToggleExpand={() => setIsMarketBiasExpanded((v) => !v)}
+            onClose={() => {
+              setIsMarketBiasOpen(false);
+              setIsMarketBiasExpanded(false);
+            }}
+          />
+        )}
       </div>
 
       {/* Bottom Fullscreen Preference Bar */}
