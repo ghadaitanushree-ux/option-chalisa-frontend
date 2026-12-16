@@ -37,15 +37,15 @@ import {
   TradeSide,
 } from '../types/options';
 import { BUILTIN_FNO_INSTRUMENTS, FnoInstrument } from '../data/fnoInstruments';
-import { buildBackendHeaders, normalizeRestBaseUrl } from '../utils/backendConfig';
+import { normalizeRestBaseUrl } from '../utils/backendConfig';
 import {
   CandleBar,
   CandleTimeframe,
   computeEMAFromValues,
   computeRSIValues,
   computeVWAPValues,
+  fetchCandlesWithCache,
   generateFallbackCandles,
-  parseBackendCandlesResponse,
 } from '../utils/chartEngine';
 import { getATMStrike, getLotSize } from '../utils/strategyMath';
 
@@ -1339,41 +1339,36 @@ export const TechnicalSignalsView: React.FC<TechnicalSignalsViewProps> = ({
       return;
     }
 
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 3500);
+    let cancelled = false;
     setIsLoadingBars(true);
-
-    const headers = buildBackendHeaders(feedConfig.apiToken);
     const tfParam: CandleTimeframe = timeframe;
-    const url = `${cleanBase}/api/candles?symbol=${encodeURIComponent(
-      symbol
-    )}&instrument=SPOT&interval=${encodeURIComponent(tfParam)}`;
 
-    fetch(url, { credentials: 'include', headers, signal: controller.signal })
-      .then(async (res) => {
-        if (!res.ok) return null;
-        return res.json();
+    const timer = window.setTimeout(() => {
+      void fetchCandlesWithCache({
+        restUrl: feedConfig.restUrl,
+        apiToken: feedConfig.apiToken,
+        symbol,
+        timeframe: tfParam,
+        instrumentMode: 'SPOT',
+        fallbackPrice: spot,
       })
-      .then((json) => {
-        window.clearTimeout(timeout);
-        if (!json) {
-          setLiveBars(null);
-          return;
-        }
-        const parsed = parseBackendCandlesResponse(json, tfParam);
-        setLiveBars(parsed.bars.length > 0 ? parsed.bars : null);
-      })
-      .catch(() => {
-        window.clearTimeout(timeout);
-        setLiveBars(null);
-      })
-      .finally(() => setIsLoadingBars(false));
+        .then((res) => {
+          if (cancelled) return;
+          setLiveBars(res.bars.length > 0 ? res.bars : null);
+        })
+        .catch(() => {
+          if (!cancelled) setLiveBars(null);
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingBars(false);
+        });
+    }, 300);
 
     return () => {
-      window.clearTimeout(timeout);
-      controller.abort();
+      cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [symbol, timeframe, feedMode, feedConfig?.restUrl, feedConfig?.apiToken]);
+  }, [symbol, timeframe, feedMode, feedConfig?.restUrl, feedConfig?.apiToken, spot]);
 
   const bars = useMemo(() => {
     if (liveBars && liveBars.length >= 20) {

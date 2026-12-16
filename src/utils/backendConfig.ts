@@ -361,21 +361,21 @@ export function parseUserProfilePayload(
 
   const rawName = String(
     nested.user_name ||
-    nested.userName ||
-    nested.full_name ||
-    nested.fullName ||
-    nested.display_name ||
-    nested.displayName ||
-    nested.name ||
-    ''
+      nested.userName ||
+      nested.full_name ||
+      nested.fullName ||
+      nested.display_name ||
+      nested.displayName ||
+      nested.name ||
+      ''
   ).trim();
   const userId = String(
     nested.user_id ||
-    nested.userId ||
-    nested.client_id ||
-    nested.clientId ||
-    nested.ucc ||
-    ''
+      nested.userId ||
+      nested.client_id ||
+      nested.clientId ||
+      nested.ucc ||
+      ''
   ).trim();
   const email = String(nested.email || '').trim();
   const broker = String(nested.broker || 'UPSTOX').trim();
@@ -406,10 +406,10 @@ export function decodeUpstoxJwtProfile(token: string): UserProfile | null {
     const jsonStr =
       typeof window !== 'undefined' && typeof window.atob === 'function'
         ? decodeURIComponent(
-          Array.from(window.atob(padded))
-            .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
-            .join('')
-        )
+            Array.from(window.atob(padded))
+              .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
+              .join('')
+          )
         : '';
     if (!jsonStr) return null;
     const claims = JSON.parse(jsonStr) as Record<string, unknown>;
@@ -419,10 +419,10 @@ export function decodeUpstoxJwtProfile(token: string): UserProfile | null {
       .trim();
     const name = String(
       claims.user_name ||
-      claims.userName ||
-      claims.name ||
-      combinedGiven ||
-      ''
+        claims.userName ||
+        claims.name ||
+        combinedGiven ||
+        ''
     ).trim();
     const userId = String(claims.user_id || claims.userId || claims.sub || '').trim();
     const email = String(claims.email || '').trim();
@@ -679,20 +679,20 @@ export async function exchangeUpstoxSessionCode(
 
       const sessionId = String(
         json?.session_id ||
-        json?.sessionId ||
-        nested?.session_id ||
-        nested?.sessionId ||
-        ''
+          json?.sessionId ||
+          nested?.session_id ||
+          nested?.sessionId ||
+          ''
       ).trim();
 
       const accessToken = String(
         json?.access_token ||
-        json?.upstox_token ||
-        json?.token ||
-        nested?.access_token ||
-        nested?.upstox_token ||
-        nested?.token ||
-        ''
+          json?.upstox_token ||
+          json?.token ||
+          nested?.access_token ||
+          nested?.upstox_token ||
+          nested?.token ||
+          ''
       ).trim();
 
       const parsedProfile = parseUserProfilePayload(json, 'BACKEND_SESSION');
@@ -789,11 +789,11 @@ export async function fetchUpstoxUserProfile(
     }
     return activeSessionId
       ? {
-        name: 'Upstox Trader',
-        initials: 'UP',
-        broker: 'UPSTOX',
-        source: 'CLIENT_ID',
-      }
+          name: 'Upstox Trader',
+          initials: 'UP',
+          broker: 'UPSTOX',
+          source: 'CLIENT_ID',
+        }
       : null;
   }
 
@@ -913,19 +913,19 @@ export async function restoreBackendUpstoxSession(
             : null) || json;
         const sessionId = String(
           json?.session_id ||
-          json?.sessionId ||
-          nested?.session_id ||
-          nested?.sessionId ||
-          ''
+            json?.sessionId ||
+            nested?.session_id ||
+            nested?.sessionId ||
+            ''
         ).trim();
         const sessionToken = String(
           json?.access_token ||
-          json?.upstox_token ||
-          json?.token ||
-          nested?.access_token ||
-          nested?.upstox_token ||
-          nested?.token ||
-          ''
+            json?.upstox_token ||
+            json?.token ||
+            nested?.access_token ||
+            nested?.upstox_token ||
+            nested?.token ||
+            ''
         ).trim();
         const profile = parseUserProfilePayload(json, 'BACKEND_SESSION');
         if (profile || sessionToken || sessionId) {
@@ -1037,3 +1037,179 @@ export async function requestUpstoxLoginUrl(
     };
   }
 }
+
+// ============================================================================
+// HTTP 429 Rate-Limit Cooldown, Backoff & In-Flight Request Deduplication
+// ============================================================================
+
+export interface BackendRateLimitState {
+  limited: boolean;
+  untilMs: number;
+  remainingMs: number;
+  attempt: number;
+  reason: string;
+}
+
+interface InternalRateLimitEntry {
+  untilMs: number;
+  attempt: number;
+  reason: string;
+  lastTriggeredMs: number;
+}
+
+const rateLimitByHost = new Map<string, InternalRateLimitEntry>();
+const rateLimitListeners = new Set<() => void>();
+
+function normalizeRateLimitHostKey(restUrl?: string): string {
+  const clean = normalizeRestBaseUrl(restUrl);
+  return clean || '__DEFAULT_BACKEND__';
+}
+
+function notifyRateLimitListeners(): void {
+  for (const listener of rateLimitListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
+
+export function isRateLimitStatus(status?: number, detail?: string): boolean {
+  if (status === 429) return true;
+  if (!detail) return false;
+  return /too many requests|rate[\s_-]*limit|\bhttp\s*429\b|\b429\b/i.test(
+    detail
+  );
+}
+
+export function computeBackoffMs(
+  attempt = 0,
+  baseMs = 5000,
+  maxMs = 60000
+): number {
+  const exp = Math.min(maxMs, Math.round(baseMs * Math.pow(2, Math.max(0, attempt))));
+  const jitter = Math.floor(Math.random() * 450);
+  return Math.min(maxMs, exp + jitter);
+}
+
+export function parseRetryAfterMs(
+  retryAfterHeader?: string | number | null,
+  attempt = 0
+): number {
+  if (typeof retryAfterHeader === 'number' && Number.isFinite(retryAfterHeader)) {
+    return Math.max(3000, Math.min(90000, Math.round(retryAfterHeader)));
+  }
+  if (typeof retryAfterHeader === 'string') {
+    const trimmed = retryAfterHeader.trim();
+    if (trimmed) {
+      const secs = Number(trimmed);
+      if (Number.isFinite(secs) && secs >= 0) {
+        return Math.max(3000, Math.min(90000, Math.round(secs * 1000)));
+      }
+      const targetMs = Date.parse(trimmed);
+      if (!Number.isNaN(targetMs)) {
+        const diff = targetMs - Date.now();
+        if (diff > 0) {
+          return Math.max(3000, Math.min(90000, Math.round(diff)));
+        }
+      }
+    }
+  }
+  return computeBackoffMs(attempt, 6000, 60000);
+}
+
+export function noteBackendRateLimit(
+  restUrl?: string,
+  retryAfterHeaderOrMs?: string | number | null,
+  reason = 'HTTP 429: Too many requests'
+): number {
+  const key = normalizeRateLimitHostKey(restUrl);
+  const now = Date.now();
+  const prev = rateLimitByHost.get(key);
+  const nextAttempt =
+    prev && now - prev.lastTriggeredMs < 120_000 ? prev.attempt + 1 : 0;
+
+  const cooldownMs = parseRetryAfterMs(retryAfterHeaderOrMs, nextAttempt);
+  const nextUntil = Math.max(prev?.untilMs ?? 0, now + cooldownMs);
+
+  rateLimitByHost.set(key, {
+    untilMs: nextUntil,
+    attempt: nextAttempt,
+    reason,
+    lastTriggeredMs: now,
+  });
+
+  notifyRateLimitListeners();
+  return Math.max(cooldownMs, nextUntil - now);
+}
+
+export function clearBackendRateLimit(restUrl?: string): void {
+  const key = normalizeRateLimitHostKey(restUrl);
+  if (rateLimitByHost.has(key)) {
+    rateLimitByHost.delete(key);
+    notifyRateLimitListeners();
+  }
+}
+
+export function getBackendRateLimitRemainingMs(restUrl?: string): number {
+  const key = normalizeRateLimitHostKey(restUrl);
+  const entry = rateLimitByHost.get(key);
+  if (!entry) return 0;
+  const rem = entry.untilMs - Date.now();
+  if (rem <= 0) {
+    return 0;
+  }
+  return rem;
+}
+
+export function getBackendRateLimitInfo(
+  restUrl?: string
+): BackendRateLimitState {
+  const key = normalizeRateLimitHostKey(restUrl);
+  const entry = rateLimitByHost.get(key);
+  if (!entry) {
+    return {
+      limited: false,
+      untilMs: 0,
+      remainingMs: 0,
+      attempt: 0,
+      reason: '',
+    };
+  }
+  const remainingMs = Math.max(0, entry.untilMs - Date.now());
+  return {
+    limited: remainingMs > 0,
+    untilMs: entry.untilMs,
+    remainingMs,
+    attempt: entry.attempt,
+    reason: entry.reason,
+  };
+}
+
+export function subscribeBackendRateLimit(listener: () => void): () => void {
+  rateLimitListeners.add(listener);
+  return () => {
+    rateLimitListeners.delete(listener);
+  };
+}
+
+const inFlightDedupeMap = new Map<string, Promise<unknown>>();
+
+export function runWithInFlightDedupe<T>(
+  key: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const existing = inFlightDedupeMap.get(key) as Promise<T> | undefined;
+  if (existing) {
+    return existing;
+  }
+  const promise = task().finally(() => {
+    if (inFlightDedupeMap.get(key) === promise) {
+      inFlightDedupeMap.delete(key);
+    }
+  });
+  inFlightDedupeMap.set(key, promise);
+  return promise;
+}
+

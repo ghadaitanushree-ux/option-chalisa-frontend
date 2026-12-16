@@ -40,9 +40,8 @@ import {
   TradeSide,
 } from '../types/options';
 import { FnoInstrument } from '../data/fnoInstruments';
-import { normalizeExpiryToIso } from '../utils/feedParser';
 import { getATMStrike } from '../utils/strategyMath';
-import { buildBackendHeaders, normalizeRestBaseUrl } from '../utils/backendConfig';
+import { computeBackoffMs, normalizeRestBaseUrl } from '../utils/backendConfig';
 import {
   CandleBar,
   CandleInstrumentMode,
@@ -63,6 +62,7 @@ import {
   dateStrToIstSec,
   extractSourceValues,
   fetchBackendSymbolSnapshot,
+  fetchCandlesWithCache,
   formatCandleTimestampIst,
   formatChartTimeForAxis,
   formatChartTimeForTooltip,
@@ -70,9 +70,9 @@ import {
   formatIstDateStr,
   formatIstLabel,
   getBarChartTime,
+  getFreshCachedCandles,
   getIstMarketBucketSec,
   isDateScaleTimeframe,
-  parseBackendCandlesResponse,
 } from '../utils/chartEngine';
 import {
   ChartAnnotation,
@@ -103,7 +103,7 @@ const EMPTY_BARS: CandleBar[] = [];
 
 interface CandleSeriesState {
   seriesKey: string;
-  source: 'BACKEND' | 'EMPTY';
+  source: 'BACKEND' | 'CACHE' | 'FALLBACK' | 'EMPTY';
   feedOrigin?: 'UPSTOX_LIVE' | 'FREE_PREVIEW';
   bars: CandleBar[];
 }
@@ -189,12 +189,20 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const [emptyCandlesNotice, setEmptyCandlesNotice] = useState<string | null>(
     null
   );
+  const [rateLimitNotice, setRateLimitNotice] = useState<{
+    message: string;
+    retryAtMs: number;
+    source: 'CACHE' | 'FALLBACK';
+  } | null>(null);
+  const [rateLimitCountdownSec, setRateLimitCountdownSec] = useState(0);
   const [fetchNonce, setFetchNonce] = useState(0);
   const [oiLayoutTick, setOiLayoutTick] = useState(0);
   const [canvasHeight, setCanvasHeight] = useState(400);
   const [priceScaleWidth, setPriceScaleWidth] = useState(68);
   const [showPatternOverlay, setShowPatternOverlay] = useState(false);
   const [showTrendChannel, setShowTrendChannel] = useState(false);
+  const backoffAttemptRef = useRef(0);
+  const forceRefreshRef = useRef(false);
 
   // Per-pane market snapshot when pane.symbol !== appSymbol
   const [externalSnapshot, setExternalSnapshot] =
@@ -440,6 +448,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       : pane.instrumentMode === 'FUT'
       ? futPrice
       : activeOptionContract?.ltp ?? spot;
+  const livePriceRef = useRef(livePrice);
+  livePriceRef.current = livePrice;
 
   const seriesKey = `${pane.id}|${pane.symbol}|${pane.instrumentMode}|${
     isOptionMode
@@ -662,157 +672,154 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     }
   }, [isDark]);
 
-  // Load real candles from FastAPI backend whenever symbol, instrument mode, strike, expiry, timeframe, or backend URL changes
+  useEffect(() => {
+    if (!rateLimitNotice) {
+      setRateLimitCountdownSec(0);
+      return;
+    }
+    const updateSec = () => {
+      const rem = Math.max(
+        0,
+        Math.ceil((rateLimitNotice.retryAtMs - Date.now()) / 1000)
+      );
+      setRateLimitCountdownSec(rem);
+    };
+    updateSec();
+    const timer = window.setInterval(updateSec, 1000);
+    return () => window.clearInterval(timer);
+  }, [rateLimitNotice]);
+
+  // Load candles via debounced, deduplicated cache + 429 stale/fallback loader
   useEffect(() => {
     let cancelled = false;
-    let activeController: AbortController | null = null;
-    clearChartSeries();
+    let debounceTimer: number | null = null;
+    let backoffRetryTimer: number | null = null;
+
+    const shouldForceRefresh = forceRefreshRef.current;
+    forceRefreshRef.current = false;
+
+    const expiryVal = activeExpiry.id || activeExpiry.shortLabel;
+    const freshHit = !shouldForceRefresh
+      ? getFreshCachedCandles({
+          restUrl: feedConfig.restUrl,
+          symbol: pane.symbol,
+          timeframe: pane.timeframe,
+          instrumentMode: pane.instrumentMode,
+          expiry: expiryVal,
+          strike: resolvedStrike,
+        })
+      : null;
+
     setHoveredTimeKey(null);
     setChartError(null);
     setEmptyCandlesNotice(null);
+
+    if (freshHit && freshHit.bars.length > 0) {
+      backoffAttemptRef.current = 0;
+      setRateLimitNotice(null);
+      setIsLoadingBackend(false);
+      setCandleState({
+        seriesKey,
+        source: 'CACHE',
+        feedOrigin: freshHit.feedOrigin,
+        bars: freshHit.bars,
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    clearChartSeries();
     setCandleState({
       seriesKey,
       source: 'EMPTY',
       bars: [],
     });
+    setIsLoadingBackend(true);
 
-    const loadCandles = async () => {
-      setIsLoadingBackend(true);
-      const cleanBase = normalizeRestBaseUrl(feedConfig.restUrl);
-      const normalizedExp = normalizeExpiryToIso(
-        activeExpiry.id || activeExpiry.shortLabel
-      );
-      const instParam = pane.instrumentMode;
-      const expiryParam =
-        pane.instrumentMode === 'SPOT'
-          ? ''
-          : `&expiry=${encodeURIComponent(normalizedExp)}`;
-      const strikeParam = isOptionMode ? `&strike=${resolvedStrike}` : '';
-      const query = `symbol=${encodeURIComponent(
-        pane.symbol
-      )}&interval=${encodeURIComponent(
-        pane.timeframe
-      )}&instrument=${encodeURIComponent(instParam)}${expiryParam}${strikeParam}`;
+    const runFetch = async () => {
+      if (cancelled) return;
+      const result = await fetchCandlesWithCache({
+        restUrl: feedConfig.restUrl,
+        apiToken: feedConfig.apiToken,
+        symbol: pane.symbol,
+        timeframe: pane.timeframe,
+        instrumentMode: pane.instrumentMode,
+        expiry: expiryVal,
+        strike: resolvedStrike,
+        fallbackPrice: livePriceRef.current,
+        forceRefresh: shouldForceRefresh,
+      });
 
-      const headers = buildBackendHeaders(feedConfig.apiToken);
+      if (cancelled) return;
+      setIsLoadingBackend(false);
 
-      const candidateUrls = [
-        `${cleanBase}/api/candles?${query}`,
-        `${cleanBase}/candles?${query}`,
-      ];
-      let lastErrorMsg: string | null = null;
-
-      for (let i = 0; i < candidateUrls.length; i++) {
-        if (cancelled) return;
-        const url = candidateUrls[i];
-        const controller = new AbortController();
-        activeController = controller;
-        const timer = window.setTimeout(() => controller.abort(), 40000);
-        try {
-          const res = await fetch(url, {
-            credentials: 'include',
-            headers,
-            signal: controller.signal,
-          });
-          window.clearTimeout(timer);
-          if (cancelled) return;
-
-          if (res.ok) {
-            const json = await res.json();
-            const parsed = parseBackendCandlesResponse(json, pane.timeframe);
-            if (cancelled) return;
-
-            const jsonSource =
-              json && typeof json === 'object'
-                ? String((json as Record<string, unknown>).source || '').trim()
-                : '';
-            const feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW' =
-              jsonSource === 'FREE_PREVIEW' ? 'FREE_PREVIEW' : 'UPSTOX_LIVE';
-
-            if (parsed.bars.length > 0) {
-              setChartError(null);
-              setEmptyCandlesNotice(null);
-              setCandleState({
-                seriesKey,
-                source: 'BACKEND',
-                feedOrigin,
-                bars: parsed.bars,
-              });
-              setIsLoadingBackend(false);
-              return;
-            }
-
-            if (parsed.hasArray) {
-              setChartError(null);
-              setCandleState({
-                seriesKey,
-                source: 'EMPTY',
-                bars: [],
-              });
-              setEmptyCandlesNotice(
-                !isDateScaleTimeframe(pane.timeframe)
-                  ? `No intraday candles returned from backend for ${pane.symbol} (${pane.timeframe}) — try Retry or switch to 1D.`
-                  : `No candles returned from backend for ${pane.symbol} (${pane.timeframe}) — try Retry or another timeframe.`
-              );
-              setIsLoadingBackend(false);
-              return;
-            }
-
-            lastErrorMsg = `Unexpected response from ${url} (missing candles array).`;
-            break;
-          }
-
-          let detail = '';
-          try {
-            const errJson = (await res.json()) as { detail?: unknown; error?: unknown };
-            if (typeof errJson?.detail === 'string' && errJson.detail.trim()) {
-              detail = `: ${errJson.detail.trim()}`;
-            } else if (typeof errJson?.error === 'string' && errJson.error.trim()) {
-              detail = `: ${errJson.error.trim()}`;
-            }
-          } catch {
-            // ignore non-JSON error body
-          }
-          lastErrorMsg = `Backend returned HTTP ${res.status}${detail}`;
-          if (res.status !== 404) {
-            break;
-          }
-        } catch (err) {
-          window.clearTimeout(timer);
-          if (cancelled) return;
-          if (err instanceof DOMException && err.name === 'AbortError') {
-            lastErrorMsg = `Timed out waiting for ${pane.timeframe} candles from ${cleanBase} (40s).`;
-          } else {
-            lastErrorMsg = `Unable to reach FastAPI backend at ${cleanBase} — verify the backend server is running and reachable.`;
-          }
-          break;
-        } finally {
-          if (activeController === controller) {
-            activeController = null;
-          }
-        }
-      }
-
-      if (!cancelled) {
-        loadedSeriesKeyRef.current = '';
+      if (result.bars.length > 0) {
         setEmptyCandlesNotice(null);
         setCandleState({
           seriesKey,
-          source: 'EMPTY',
-          bars: [],
+          source: result.source,
+          feedOrigin: result.feedOrigin,
+          bars: result.bars,
         });
-        setChartError(
-          lastErrorMsg ||
-            `Failed to fetch ${pane.timeframe} candles for ${pane.symbol} from ${cleanBase}.`
+
+        if (result.rateLimited) {
+          setChartError(null);
+          const delayMs = Math.max(
+            result.retryAfterMs || 0,
+            computeBackoffMs(backoffAttemptRef.current, 6000, 60000)
+          );
+          backoffAttemptRef.current = Math.min(backoffAttemptRef.current + 1, 5);
+          setRateLimitNotice({
+            message:
+              result.notice || 'Rate limited — showing cached/fallback data',
+            retryAtMs: Date.now() + delayMs,
+            source: result.source === 'FALLBACK' ? 'FALLBACK' : 'CACHE',
+          });
+          backoffRetryTimer = window.setTimeout(() => {
+            if (!cancelled) {
+              setFetchNonce((n) => n + 1);
+            }
+          }, delayMs);
+        } else {
+          backoffAttemptRef.current = 0;
+          setRateLimitNotice(null);
+          setChartError(result.error ?? null);
+        }
+        return;
+      }
+
+      backoffAttemptRef.current = 0;
+      setRateLimitNotice(null);
+      loadedSeriesKeyRef.current = '';
+      setCandleState({
+        seriesKey,
+        source: 'EMPTY',
+        bars: [],
+      });
+
+      if (result.error) {
+        setEmptyCandlesNotice(null);
+        setChartError(result.error);
+      } else {
+        setChartError(null);
+        setEmptyCandlesNotice(
+          !isDateScaleTimeframe(pane.timeframe)
+            ? `No intraday candles returned from backend for ${pane.symbol} (${pane.timeframe}) — try Retry or switch to 1D.`
+            : `No candles returned from backend for ${pane.symbol} (${pane.timeframe}) — try Retry or another timeframe.`
         );
-        setIsLoadingBackend(false);
       }
     };
 
-    void loadCandles();
+    // Debounce rapid symbol/timeframe/strike switches (300ms)
+    debounceTimer = window.setTimeout(() => {
+      void runFetch();
+    }, 300);
+
     return () => {
       cancelled = true;
-      activeController?.abort();
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      if (backoffRetryTimer !== null) window.clearTimeout(backoffRetryTimer);
     };
   }, [
     seriesKey,
@@ -844,7 +851,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     setCandleState((prev) => {
       if (
         prev.seriesKey !== seriesKey ||
-        prev.source !== 'BACKEND' ||
+        (prev.source !== 'BACKEND' && prev.source !== 'CACHE') ||
         prev.bars.length === 0
       ) {
         return prev;
@@ -1385,17 +1392,16 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
   const handleSelectPaneTimeframe = (tf: CandleTimeframe) => {
     onActivate();
-    clearChartSeries();
     setHoveredTimeKey(null);
     setChartError(null);
     setEmptyCandlesNotice(null);
     if (pane.timeframe === tf) {
+      forceRefreshRef.current = true;
       setFetchNonce((n) => n + 1);
     } else {
       onUpdatePane(pane.id, (prev) => ({
         ...prev,
         timeframe: tf,
-        refreshNonce: (prev.refreshNonce ?? 0) + 1,
       }));
     }
   };
@@ -1751,8 +1757,54 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         </div>
       </div>
 
-      {/* Non-blocking Empty / Error Status Banners when candles already exist */}
-      {chartError && candles.length > 0 && (
+      {/* Non-blocking Rate-Limit / Empty / Error Status Banners when candles already exist */}
+      {rateLimitNotice && candles.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1 text-[11px] ${
+            isDark
+              ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+              : 'border-amber-300 bg-amber-50 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />
+            <span className="font-medium">{rateLimitNotice.message}</span>
+            {rateLimitCountdownSec > 0 && (
+              <span className="font-mono text-[10px] opacity-80">
+                (retrying in {rateLimitCountdownSec}s)
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                forceRefreshRef.current = true;
+                setFetchNonce((n) => n + 1);
+              }}
+              className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                isDark
+                  ? 'border-amber-400/40 bg-[#151a24] text-amber-200 hover:bg-amber-500/20'
+                  : 'border-amber-300 bg-white text-amber-900 hover:bg-amber-100'
+              }`}
+            >
+              Retry Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setRateLimitNotice(null)}
+              aria-label="Dismiss rate limit notice"
+              className="rounded p-0.5 hover:bg-black/10"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {chartError && candles.length > 0 && !rateLimitNotice && (
         <div
           role="alert"
           className="flex items-center justify-between gap-2 border-b border-amber-300/40 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-600"
@@ -1760,7 +1812,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           <span className="font-mono">{chartError}</span>
           <button
             type="button"
-            onClick={() => setFetchNonce((n) => n + 1)}
+            onClick={() => {
+              forceRefreshRef.current = true;
+              setFetchNonce((n) => n + 1);
+            }}
             className="rounded border border-current/30 px-2 py-0.5 text-[10px] font-semibold"
           >
             Retry
@@ -1868,7 +1923,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => setFetchNonce((n) => n + 1)}
+                    onClick={() => {
+                      forceRefreshRef.current = true;
+                      setFetchNonce((n) => n + 1);
+                    }}
                     className="inline-flex items-center gap-1 rounded bg-[#f97316] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#ea580c]"
                   >
                     <RefreshCw className="h-3 w-3" />
@@ -1911,9 +1969,16 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               title={
                 isLoadingBackend
                   ? 'Fetching Candles from Backend...'
-                  : candleSource === 'BACKEND' && candles.length > 0
+                  : candleSource === 'FALLBACK'
+                  ? 'Rate limited — showing fallback candles'
+                  : candleSource === 'CACHE' && rateLimitNotice
+                  ? 'Rate limited — showing cached candles'
+                  : (candleSource === 'BACKEND' || candleSource === 'CACHE') &&
+                    candles.length > 0
                   ? candleState.feedOrigin === 'FREE_PREVIEW'
                     ? 'Free Preview Feed (Delayed Public NSE Candles)'
+                    : candleSource === 'CACHE'
+                    ? 'Cached Upstox Live Candles'
                     : 'Upstox Live Candle Feed'
                   : chartError
                   ? 'Backend Candle Fetch Failed'
@@ -1922,7 +1987,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
               className={`inline-block h-1.5 w-1.5 rounded-full ${
                 isLoadingBackend
                   ? 'animate-pulse bg-[#f97316]'
-                  : candleSource === 'BACKEND' && candles.length > 0
+                  : candleSource === 'FALLBACK' || Boolean(rateLimitNotice)
+                  ? 'bg-amber-400'
+                  : (candleSource === 'BACKEND' || candleSource === 'CACHE') &&
+                    candles.length > 0
                   ? candleState.feedOrigin === 'FREE_PREVIEW'
                     ? 'bg-amber-500'
                     : 'bg-[#089981]'
@@ -1931,7 +1999,18 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                   : 'bg-slate-400'
               }`}
             />
-            {candleSource === 'BACKEND' &&
+            {candles.length > 0 && rateLimitNotice ? (
+              <span
+                className={`rounded px-1.5 py-0.2 text-[9px] font-semibold ${
+                  isDark
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {candleSource === 'FALLBACK' ? 'Fallback (429)' : 'Cached (429)'}
+              </span>
+            ) : (
+              (candleSource === 'BACKEND' || candleSource === 'CACHE') &&
               candles.length > 0 &&
               candleState.feedOrigin === 'FREE_PREVIEW' && (
                 <span
@@ -1943,7 +2022,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                 >
                   Free Preview
                 </span>
-              )}
+              )
+            )}
 
             {activeCandle && (
               <span className="font-mono text-[10.5px] tabular-nums">

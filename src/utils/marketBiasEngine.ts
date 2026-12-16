@@ -5,6 +5,7 @@ import {
   OptionChainRow,
 } from '../types/options';
 import { getATMStrike } from './strategyMath';
+import { getBackendRateLimitRemainingMs } from './backendConfig';
 import {
   CandleBar,
   formatIstDateStr,
@@ -266,6 +267,26 @@ export function getTop15ConstituentSymbols(
   indexSymbol: MarketBiasIndexSymbol
 ): string[] {
   return INDEX_TOP15_MAP[indexSymbol].map((c) => c.symbol);
+}
+
+export const MARKET_BIAS_SYNC_COOLDOWN_MS = 45_000;
+const lastBiasSyncMsByKey = new Map<string, number>();
+
+export function shouldSyncMarketBiasConstituents(
+  indexSymbol: MarketBiasIndexSymbol,
+  feedMode: FeedMode,
+  restUrl?: string
+): boolean {
+  if (feedMode !== 'LIVE') return false;
+  if (getBackendRateLimitRemainingMs(restUrl) > 0) return false;
+  const lastMs = lastBiasSyncMsByKey.get(indexSymbol) ?? 0;
+  return Date.now() - lastMs >= MARKET_BIAS_SYNC_COOLDOWN_MS;
+}
+
+export function markMarketBiasConstituentsSynced(
+  indexSymbol: MarketBiasIndexSymbol
+): void {
+  lastBiasSyncMsByKey.set(indexSymbol, Date.now());
 }
 
 function hashSeed(input: string): number {

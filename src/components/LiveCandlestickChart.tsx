@@ -28,6 +28,10 @@ import {
 import { FnoInstrument } from '../data/fnoInstruments';
 import { getATMStrike } from '../utils/strategyMath';
 import {
+  getBackendRateLimitInfo,
+  subscribeBackendRateLimit,
+} from '../utils/backendConfig';
+import {
   CandleBar,
   CandleInstrumentMode,
   CandleTimeframe,
@@ -40,6 +44,7 @@ import {
   LiveBiasTickSample,
   LiveChainHistorySample,
   MARKET_BIAS_INDICES,
+  MARKET_BIAS_SYNC_COOLDOWN_MS,
   MarketBiasIndexSymbol,
   QUICK_TIMEFRAMES,
   buildMarketBiasSummary,
@@ -48,11 +53,13 @@ import {
   loadPersistedChartAnnotationsMap,
   loadPinnedTimeframes,
   loadSavedChartTimeframe,
+  markMarketBiasConstituentsSynced,
   mergeScannerIndicatorsIntoPane,
   persistChartAnnotationsMap,
   persistChartTimeframe,
   persistPinnedTimeframes,
   resolveMarketBiasIndex,
+  shouldSyncMarketBiasConstituents,
 } from '../utils/chartEngine';
 import { ChartAnnotation, DrawingTool, DrawingToolbar } from './ChartDrawingOverlay';
 import { ChartPane, ChartPaneConfig } from './ChartPane';
@@ -255,7 +262,26 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
     })
   );
 
+  const [rateLimitSec, setRateLimitSec] = useState<number>(() => {
+    const info = getBackendRateLimitInfo(feedConfig.restUrl);
+    return info.limited ? Math.ceil(info.remainingMs / 1000) : 0;
+  });
+
   const isDark = theme === 'dark';
+
+  useEffect(() => {
+    const updateLimit = () => {
+      const info = getBackendRateLimitInfo(feedConfig.restUrl);
+      setRateLimitSec(info.limited ? Math.ceil(info.remainingMs / 1000) : 0);
+    };
+    updateLimit();
+    const unsub = subscribeBackendRateLimit(updateLimit);
+    const timer = window.setInterval(updateLimit, 1000);
+    return () => {
+      unsub();
+      window.clearInterval(timer);
+    };
+  }, [feedConfig.restUrl]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -493,16 +519,41 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
     feedMode,
   ]);
 
-  // Sync Top 15 heavyweight live quotes when Market Bias is opened in LIVE mode
+  // Sync Top 15 heavyweight live quotes cleanly with cooldown & 429 protection
   useEffect(() => {
     if (!isMarketBiasOpen || feedMode !== 'LIVE' || !onSyncSymbols) return;
     const syms = getTop15ConstituentSymbols(biasIndexSymbol);
-    onSyncSymbols(syms);
-    const timer = window.setInterval(() => {
-      onSyncSymbols(syms);
-    }, 20000);
-    return () => window.clearInterval(timer);
-  }, [isMarketBiasOpen, feedMode, onSyncSymbols, biasIndexSymbol]);
+
+    const runThrottledSync = () => {
+      if (
+        shouldSyncMarketBiasConstituents(
+          biasIndexSymbol,
+          feedMode,
+          feedConfig.restUrl
+        )
+      ) {
+        markMarketBiasConstituentsSynced(biasIndexSymbol);
+        onSyncSymbols(syms);
+      }
+    };
+
+    const initialTimer = window.setTimeout(runThrottledSync, 350);
+    const interval = window.setInterval(
+      runThrottledSync,
+      MARKET_BIAS_SYNC_COOLDOWN_MS
+    );
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+    };
+  }, [
+    isMarketBiasOpen,
+    feedMode,
+    onSyncSymbols,
+    biasIndexSymbol,
+    feedConfig.restUrl,
+  ]);
 
   const handleActiveBarsChange = useCallback(
     (barsSymbol: string, bars: CandleBar[]) => {
@@ -545,20 +596,22 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
     []
   );
 
-  const handleSelectTopTimeframe = useCallback((tf: CandleTimeframe) => {
-    persistChartTimeframe(tf);
-    setPanes((prev) =>
-      prev.map((p) =>
-        p.id === activePane.id
-          ? {
-              ...p,
-              timeframe: tf,
-              refreshNonce: (p.refreshNonce ?? 0) + 1,
-            }
-          : p
-      )
-    );
-  }, [activePane.id]);
+  const handleSelectTopTimeframe = useCallback(
+    (tf: CandleTimeframe) => {
+      persistChartTimeframe(tf);
+      setPanes((prev) =>
+        prev.map((p) =>
+          p.id === activePane.id
+            ? {
+                ...p,
+                timeframe: tf,
+              }
+            : p
+        )
+      );
+    },
+    [activePane.id]
+  );
 
   const activeScannerLinkedIds = useMemo(() => {
     const rawIds = activePane.scannerLinkedIds ?? [];
@@ -929,6 +982,21 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
               </>
             )}
           </button>
+
+          {rateLimitSec > 0 && (
+            <span
+              role="status"
+              title="Backend returned HTTP 429; serving cached or fallback data while cooling down"
+              className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                isDark
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                  : 'border-amber-300 bg-amber-50 text-amber-900'
+              }`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              <span>Rate limited — showing cached/fallback data ({rateLimitSec}s)</span>
+            </span>
+          )}
 
           <span className="hidden font-mono text-[11px] text-slate-400 tabular-nums lg:inline">
             {istClock} IST

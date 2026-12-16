@@ -22,6 +22,11 @@ export interface ParsedFeedPayload {
   error?: string;
 }
 
+export function isRateLimitedErrorMessage(msg?: string): boolean {
+  if (!msg) return false;
+  return /too many requests|rate[\s_-]*limit|\bhttp\s*429\b|\b429\b/i.test(msg);
+}
+
 const MONTH_MAP: Record<string, number> = {
   jan: 0,
   feb: 1,

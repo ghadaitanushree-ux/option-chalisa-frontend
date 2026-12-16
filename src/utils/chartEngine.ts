@@ -17,8 +17,21 @@ import {
   buildDefaultExpiries,
   generateInitialOptionChain,
 } from '../data/mockNiftyChain';
-import { normalizeExpiryToIso, parseBackendExpiries, parseIncomingFeedPayload } from './feedParser';
-import { buildBackendHeaders, normalizeRestBaseUrl } from './backendConfig';
+import {
+  isRateLimitedErrorMessage,
+  normalizeExpiryToIso,
+  parseBackendExpiries,
+  parseIncomingFeedPayload,
+} from './feedParser';
+import {
+  buildBackendHeaders,
+  clearBackendRateLimit,
+  getBackendRateLimitRemainingMs,
+  isRateLimitStatus,
+  normalizeRestBaseUrl,
+  noteBackendRateLimit,
+  runWithInFlightDedupe,
+} from './backendConfig';
 
 export type CandleInstrumentMode = 'SPOT' | 'FUT' | 'CE' | 'PE';
 
@@ -1067,6 +1080,15 @@ export function buildFallbackSymbolSnapshot(
   };
 }
 
+const expiriesCache = new Map<
+  string,
+  { expiries: ExpiryOption[]; fetchedAtMs: number }
+>();
+const snapshotCache = new Map<
+  string,
+  { snapshot: PaneSymbolMarketSnapshot; fetchedAtMs: number }
+>();
+
 export async function fetchBackendSymbolSnapshot(
   sym: string,
   restUrl: string,
@@ -1075,80 +1097,651 @@ export async function fetchBackendSymbolSnapshot(
   instruments: FnoInstrument[] = BUILTIN_FNO_INSTRUMENTS
 ): Promise<PaneSymbolMarketSnapshot | null> {
   const cleanBase = normalizeRestBaseUrl(restUrl);
-  const headers = buildBackendHeaders(apiToken);
+  if (!cleanBase) return null;
 
-  let expiries = buildDefaultExpiries(sym);
-  try {
-    const expRes = await fetch(
-      `${cleanBase}/api/expiries?symbol=${encodeURIComponent(sym)}`,
-      { credentials: 'include', headers, signal: AbortSignal.timeout(2500) }
-    );
-    if (expRes.ok) {
-      const expJson = await expRes.json();
-      const parsedExps = parseBackendExpiries(expJson);
-      if (parsedExps.length > 0) {
-        expiries = parsedExps;
+  const symUpper = sym.trim().toUpperCase();
+  const snapKey = `${cleanBase}|${symUpper}|${requestedExpiry || ''}`;
+  const now = Date.now();
+  const cachedSnap = snapshotCache.get(snapKey);
+  if (cachedSnap && now - cachedSnap.fetchedAtMs < 25_000) {
+    return cachedSnap.snapshot;
+  }
+
+  if (getBackendRateLimitRemainingMs(cleanBase) > 0) {
+    return cachedSnap?.snapshot ?? null;
+  }
+
+  return runWithInFlightDedupe(`snapshot:${snapKey}`, async () => {
+    const headers = buildBackendHeaders(apiToken);
+    const expKey = `${cleanBase}|${symUpper}`;
+    let expiries = buildDefaultExpiries(symUpper);
+
+    const cachedExps = expiriesCache.get(expKey);
+    if (cachedExps && Date.now() - cachedExps.fetchedAtMs < 10 * 60_000) {
+      expiries = cachedExps.expiries;
+    } else if (getBackendRateLimitRemainingMs(cleanBase) === 0) {
+      try {
+        const expRes = await fetch(
+          `${cleanBase}/api/expiries?symbol=${encodeURIComponent(symUpper)}`,
+          { credentials: 'include', headers, signal: AbortSignal.timeout(3000) }
+        );
+        if (expRes.status === 429) {
+          noteBackendRateLimit(
+            cleanBase,
+            expRes.headers.get('Retry-After'),
+            'HTTP 429 on /api/expiries'
+          );
+          return cachedSnap?.snapshot ?? null;
+        }
+        if (expRes.ok) {
+          const expJson = await expRes.json();
+          const parsedExps = parseBackendExpiries(expJson);
+          if (parsedExps.length > 0) {
+            expiries = parsedExps;
+            expiriesCache.set(expKey, {
+              expiries: parsedExps,
+              fetchedAtMs: Date.now(),
+            });
+          }
+        }
+      } catch {
+        // fallback to default expiries
       }
     }
-  } catch {
-    // fallback to default expiries
+
+    const chosenExp =
+      (requestedExpiry && expiries.find((e) => e.id === requestedExpiry)) ||
+      expiries[0];
+    const normalizedExp = normalizeExpiryToIso(
+      chosenExp.id || chosenExp.shortLabel
+    );
+
+    if (getBackendRateLimitRemainingMs(cleanBase) > 0) {
+      return cachedSnap?.snapshot ?? null;
+    }
+
+    try {
+      const res = await fetch(
+        `${cleanBase}/api/option-chain?symbol=${encodeURIComponent(
+          symUpper
+        )}&expiry=${encodeURIComponent(normalizedExp)}`,
+        { credentials: 'include', headers, signal: AbortSignal.timeout(3500) }
+      );
+      if (res.status === 429) {
+        noteBackendRateLimit(
+          cleanBase,
+          res.headers.get('Retry-After'),
+          'HTTP 429 on /api/option-chain'
+        );
+        return cachedSnap?.snapshot ?? null;
+      }
+      if (!res.ok) return cachedSnap?.snapshot ?? null;
+      const json = await res.json();
+      const inst =
+        instruments.find((i) => i.symbol.toUpperCase() === symUpper) ||
+        getBuiltinInstrument(symUpper);
+      const fallbackSpot = inst?.spot ?? 25000;
+      const parsed = parseIncomingFeedPayload(
+        json,
+        [],
+        fallbackSpot,
+        chosenExp.daysToExpiry,
+        true
+      );
+      if (!parsed) return cachedSnap?.snapshot ?? null;
+      if (parsed.error && isRateLimitedErrorMessage(parsed.error)) {
+        noteBackendRateLimit(cleanBase, null, parsed.error);
+        return cachedSnap?.snapshot ?? null;
+      }
+
+      clearBackendRateLimit(cleanBase);
+
+      const finalExpiries =
+        parsed.expiries && parsed.expiries.length > 0 ? parsed.expiries : expiries;
+      const parsedExpIso = parsed.expiry ? normalizeExpiryToIso(parsed.expiry) : '';
+      const finalExpiryId =
+        parsedExpIso && finalExpiries.some((e) => e.id === parsedExpIso)
+          ? parsedExpIso
+          : finalExpiries[0].id;
+
+      const snapshot: PaneSymbolMarketSnapshot = {
+        symbol: symUpper,
+        spot: parsed.spot ?? fallbackSpot,
+        prevClose:
+          parsed.prevClose ??
+          inst?.prevClose ??
+          Number(((parsed.spot ?? fallbackSpot) * 0.996).toFixed(2)),
+        futPrice:
+          parsed.futPrice ??
+          inst?.futPrice ??
+          Number(((parsed.spot ?? fallbackSpot) * 1.003).toFixed(2)),
+        expiries: finalExpiries,
+        selectedExpiryId: finalExpiryId,
+        chain:
+          parsed.chain && parsed.chain.length > 0
+            ? parsed.chain
+            : generateInitialOptionChain(
+                parsed.spot ?? fallbackSpot,
+                finalExpiries[0]
+              ),
+      };
+      snapshotCache.set(snapKey, { snapshot, fetchedAtMs: Date.now() });
+      return snapshot;
+    } catch {
+      return cachedSnap?.snapshot ?? null;
+    }
+  });
+}
+
+// ============================================================================
+// Smart Candle Cache (Memory + localStorage), In-Flight Dedupe & 429 Fallback
+// ============================================================================
+
+export const CANDLE_CACHE_STORAGE_KEY = 'option_chalisa_candle_cache_v1';
+const MAX_CACHED_CANDLE_KEYS = 24;
+const MAX_CACHED_BARS_PERSIST = 300;
+const STALE_CANDLE_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+export interface CandleLoadParams {
+  restUrl?: string;
+  apiToken?: string;
+  symbol: string;
+  timeframe: CandleTimeframe;
+  instrumentMode: CandleInstrumentMode;
+  expiry?: string;
+  strike?: number;
+  fallbackPrice?: number;
+  forceRefresh?: boolean;
+}
+
+export interface CandleLoadResult {
+  bars: CandleBar[];
+  source: 'BACKEND' | 'CACHE' | 'FALLBACK' | 'EMPTY';
+  feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW';
+  rateLimited: boolean;
+  retryAfterMs: number;
+  cacheAgeMs?: number;
+  notice?: string;
+  error?: string;
+}
+
+interface CachedCandleEntry {
+  key: string;
+  bars: CandleBar[];
+  feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW';
+  fetchedAtMs: number;
+}
+
+const candleMemoryCache = new Map<string, CachedCandleEntry>();
+let candleCacheHydrated = false;
+
+export function getCandleCacheTtlMs(tf: CandleTimeframe): number {
+  switch (tf) {
+    case '1m':
+    case '3m':
+    case '5m':
+      return 45_000;
+    case '15m':
+    case '30m':
+      return 90_000;
+    case '1H':
+    case '2H':
+    case '4H':
+      return 180_000;
+    case '1D':
+    case '1W':
+    case '1M':
+      return 600_000;
   }
+}
 
-  const chosenExp =
-    (requestedExpiry && expiries.find((e) => e.id === requestedExpiry)) || expiries[0];
-  const normalizedExp = normalizeExpiryToIso(chosenExp.id || chosenExp.shortLabel);
+export function buildCandleCacheKey(params: {
+  restUrl?: string;
+  symbol: string;
+  timeframe: CandleTimeframe;
+  instrumentMode: CandleInstrumentMode;
+  expiry?: string;
+  strike?: number;
+}): string {
+  const cleanBase = normalizeRestBaseUrl(params.restUrl) || 'LOCAL';
+  const symUpper = params.symbol.trim().toUpperCase();
+  const isOpt =
+    params.instrumentMode === 'CE' || params.instrumentMode === 'PE';
+  const normExp =
+    params.instrumentMode === 'SPOT'
+      ? ''
+      : params.expiry
+      ? normalizeExpiryToIso(params.expiry)
+      : '';
+  const strikePart = isOpt ? String(params.strike ?? 0) : '';
+  return `${cleanBase}|${symUpper}|${params.instrumentMode}|${normExp}|${strikePart}|${params.timeframe}`;
+}
 
+function hydrateCandleCacheFromStorage(): void {
+  if (candleCacheHydrated) return;
+  candleCacheHydrated = true;
+  if (typeof window === 'undefined') return;
   try {
-    const res = await fetch(
-      `${cleanBase}/api/option-chain?symbol=${encodeURIComponent(
-        sym
-      )}&expiry=${encodeURIComponent(normalizedExp)}`,
-      { credentials: 'include', headers, signal: AbortSignal.timeout(3000) }
-    );
-    if (!res.ok) return null;
-    const json = await res.json();
-    const inst =
-      instruments.find((i) => i.symbol.toUpperCase() === sym.toUpperCase()) ||
-      getBuiltinInstrument(sym);
-    const fallbackSpot = inst?.spot ?? 25000;
-    const parsed = parseIncomingFeedPayload(
-      json,
-      [],
-      fallbackSpot,
-      chosenExp.daysToExpiry,
-      true
-    );
-    if (!parsed) return null;
-
-    const finalExpiries =
-      parsed.expiries && parsed.expiries.length > 0 ? parsed.expiries : expiries;
-    const parsedExpIso = parsed.expiry ? normalizeExpiryToIso(parsed.expiry) : '';
-    const finalExpiryId =
-      parsedExpIso && finalExpiries.some((e) => e.id === parsedExpIso)
-        ? parsedExpIso
-        : finalExpiries[0].id;
-
-    return {
-      symbol: sym,
-      spot: parsed.spot ?? fallbackSpot,
-      prevClose:
-        parsed.prevClose ??
-        inst?.prevClose ??
-        Number(((parsed.spot ?? fallbackSpot) * 0.996).toFixed(2)),
-      futPrice:
-        parsed.futPrice ??
-        inst?.futPrice ??
-        Number(((parsed.spot ?? fallbackSpot) * 1.003).toFixed(2)),
-      expiries: finalExpiries,
-      selectedExpiryId: finalExpiryId,
-      chain:
-        parsed.chain && parsed.chain.length > 0
-          ? parsed.chain
-          : generateInitialOptionChain(parsed.spot ?? fallbackSpot, finalExpiries[0]),
-    };
+    const raw = window.localStorage.getItem(CANDLE_CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const now = Date.now();
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!val || typeof val !== 'object') continue;
+      const entry = val as Partial<CachedCandleEntry>;
+      if (
+        !Array.isArray(entry.bars) ||
+        entry.bars.length === 0 ||
+        typeof entry.fetchedAtMs !== 'number' ||
+        now - entry.fetchedAtMs > STALE_CANDLE_RETENTION_MS
+      ) {
+        continue;
+      }
+      candleMemoryCache.set(key, {
+        key,
+        bars: entry.bars,
+        feedOrigin:
+          entry.feedOrigin === 'FREE_PREVIEW' ? 'FREE_PREVIEW' : 'UPSTOX_LIVE',
+        fetchedAtMs: entry.fetchedAtMs,
+      });
+    }
   } catch {
+    // ignore storage errors
+  }
+}
+
+function persistCandleCacheToStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const entries = Array.from(candleMemoryCache.values())
+      .filter((e) => e.bars.length > 0)
+      .sort((a, b) => b.fetchedAtMs - a.fetchedAtMs)
+      .slice(0, MAX_CACHED_CANDLE_KEYS);
+
+    candleMemoryCache.clear();
+    const payload: Record<string, CachedCandleEntry> = {};
+    for (const entry of entries) {
+      const trimmed: CachedCandleEntry = {
+        ...entry,
+        bars: entry.bars.slice(-MAX_CACHED_BARS_PERSIST),
+      };
+      candleMemoryCache.set(entry.key, trimmed);
+      payload[entry.key] = trimmed;
+    }
+
+    window.localStorage.setItem(CANDLE_CACHE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Retry with fewer entries if storage quota is tight
+    try {
+      const top = Array.from(candleMemoryCache.values())
+        .sort((a, b) => b.fetchedAtMs - a.fetchedAtMs)
+        .slice(0, 8);
+      const compact: Record<string, CachedCandleEntry> = {};
+      for (const e of top) {
+        compact[e.key] = { ...e, bars: e.bars.slice(-150) };
+      }
+      window.localStorage.setItem(
+        CANDLE_CACHE_STORAGE_KEY,
+        JSON.stringify(compact)
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+}
+
+function getCachedCandleEntry(key: string): CachedCandleEntry | null {
+  hydrateCandleCacheFromStorage();
+  const entry = candleMemoryCache.get(key);
+  if (!entry || entry.bars.length === 0) return null;
+  if (Date.now() - entry.fetchedAtMs > STALE_CANDLE_RETENTION_MS) {
+    candleMemoryCache.delete(key);
     return null;
   }
+  return entry;
+}
+
+function saveCachedCandles(
+  key: string,
+  bars: CandleBar[],
+  feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW'
+): void {
+  if (bars.length === 0) return;
+  hydrateCandleCacheFromStorage();
+  candleMemoryCache.set(key, {
+    key,
+    bars,
+    feedOrigin,
+    fetchedAtMs: Date.now(),
+  });
+  persistCandleCacheToStorage();
+}
+
+export function getFreshCachedCandles(
+  params: Pick<
+    CandleLoadParams,
+    'restUrl' | 'symbol' | 'timeframe' | 'instrumentMode' | 'expiry' | 'strike'
+  >
+): { bars: CandleBar[]; feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW'; ageMs: number } | null {
+  const key = buildCandleCacheKey(params);
+  const entry = getCachedCandleEntry(key);
+  if (!entry) return null;
+  const ageMs = Date.now() - entry.fetchedAtMs;
+  if (ageMs <= getCandleCacheTtlMs(params.timeframe)) {
+    return { bars: entry.bars, feedOrigin: entry.feedOrigin, ageMs };
+  }
+  return null;
+}
+
+function buildFallbackCandleResult(
+  params: CandleLoadParams,
+  staleEntry: CachedCandleEntry | null,
+  rateLimited: boolean,
+  retryAfterMs: number,
+  notice?: string,
+  error?: string
+): CandleLoadResult {
+  if (staleEntry && staleEntry.bars.length > 0) {
+    return {
+      bars: staleEntry.bars,
+      source: 'CACHE',
+      feedOrigin: staleEntry.feedOrigin,
+      rateLimited,
+      retryAfterMs,
+      cacheAgeMs: Date.now() - staleEntry.fetchedAtMs,
+      notice:
+        notice ||
+        (rateLimited ? 'Rate limited — showing cached/fallback data' : undefined),
+      error,
+    };
+  }
+
+  const symUpper = params.symbol.trim().toUpperCase();
+  const isOption =
+    params.instrumentMode === 'CE' || params.instrumentMode === 'PE';
+  const inst = getBuiltinInstrument(symUpper);
+  const refPrice =
+    params.fallbackPrice && params.fallbackPrice > 0
+      ? params.fallbackPrice
+      : inst?.spot ?? (isOption ? 120 : 25000);
+  const fallbackBars = generateFallbackCandles(
+    refPrice,
+    `${symUpper}-${params.instrumentMode}-${params.strike ?? 0}-${params.timeframe}`,
+    params.timeframe,
+    isOption
+  );
+
+  return {
+    bars: fallbackBars,
+    source: 'FALLBACK',
+    feedOrigin: 'FREE_PREVIEW',
+    rateLimited,
+    retryAfterMs,
+    notice:
+      notice ||
+      (rateLimited ? 'Rate limited — showing cached/fallback data' : undefined),
+    error,
+  };
+}
+
+export async function fetchCandlesWithCache(
+  params: CandleLoadParams
+): Promise<CandleLoadResult> {
+  const cleanBase = normalizeRestBaseUrl(params.restUrl);
+  const symUpper = params.symbol.trim().toUpperCase();
+  const cacheKey = buildCandleCacheKey({ ...params, symbol: symUpper });
+  const staleEntry = getCachedCandleEntry(cacheKey);
+  const ttlMs = getCandleCacheTtlMs(params.timeframe);
+
+  if (!params.forceRefresh && staleEntry) {
+    const ageMs = Date.now() - staleEntry.fetchedAtMs;
+    if (ageMs <= ttlMs) {
+      return {
+        bars: staleEntry.bars,
+        source: 'CACHE',
+        feedOrigin: staleEntry.feedOrigin,
+        rateLimited: false,
+        retryAfterMs: 0,
+        cacheAgeMs: ageMs,
+      };
+    }
+  }
+
+  if (!cleanBase) {
+    return buildFallbackCandleResult(
+      params,
+      staleEntry,
+      false,
+      0,
+      'Offline preview — showing cached/fallback data'
+    );
+  }
+
+  const activeCooldown = getBackendRateLimitRemainingMs(cleanBase);
+  if (activeCooldown > 0) {
+    return buildFallbackCandleResult(
+      params,
+      staleEntry,
+      true,
+      activeCooldown,
+      'Rate limited — showing cached/fallback data'
+    );
+  }
+
+  return runWithInFlightDedupe(`candles:${cacheKey}`, async () => {
+    // Re-check cache & cooldown in case another caller completed right before us
+    const refreshedEntry = getCachedCandleEntry(cacheKey);
+    if (!params.forceRefresh && refreshedEntry) {
+      const ageMs = Date.now() - refreshedEntry.fetchedAtMs;
+      if (ageMs <= ttlMs) {
+        return {
+          bars: refreshedEntry.bars,
+          source: 'CACHE',
+          feedOrigin: refreshedEntry.feedOrigin,
+          rateLimited: false,
+          retryAfterMs: 0,
+          cacheAgeMs: ageMs,
+        };
+      }
+    }
+
+    const cooldownInsideDedupe = getBackendRateLimitRemainingMs(cleanBase);
+    if (cooldownInsideDedupe > 0) {
+      return buildFallbackCandleResult(
+        params,
+        refreshedEntry,
+        true,
+        cooldownInsideDedupe,
+        'Rate limited — showing cached/fallback data'
+      );
+    }
+
+    const isOpt =
+      params.instrumentMode === 'CE' || params.instrumentMode === 'PE';
+    const normalizedExp =
+      params.instrumentMode === 'SPOT'
+        ? ''
+        : params.expiry
+        ? normalizeExpiryToIso(params.expiry)
+        : '';
+    const expiryParam =
+      params.instrumentMode === 'SPOT' || !normalizedExp
+        ? ''
+        : `&expiry=${encodeURIComponent(normalizedExp)}`;
+    const strikeParam = isOpt ? `&strike=${params.strike ?? 0}` : '';
+    const query = `symbol=${encodeURIComponent(
+      symUpper
+    )}&interval=${encodeURIComponent(
+      params.timeframe
+    )}&instrument=${encodeURIComponent(
+      params.instrumentMode
+    )}${expiryParam}${strikeParam}`;
+
+    const headers = buildBackendHeaders(params.apiToken);
+    const candidateUrls = [
+      `${cleanBase}/api/candles?${query}`,
+      `${cleanBase}/candles?${query}`,
+    ];
+
+    let lastErrorMsg: string | undefined;
+
+    for (let i = 0; i < candidateUrls.length; i++) {
+      const url = candidateUrls[i];
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 35_000);
+
+      try {
+        const res = await fetch(url, {
+          credentials: 'include',
+          headers,
+          signal: controller.signal,
+        });
+        window.clearTimeout(timer);
+
+        if (res.ok) {
+          const json = (await res.json()) as Record<string, unknown>;
+          const jsonErrDetail = String(
+            json?.detail || json?.error || json?.message || ''
+          ).trim();
+
+          if (
+            jsonErrDetail &&
+            (isRateLimitStatus(200, jsonErrDetail) ||
+              isRateLimitedErrorMessage(jsonErrDetail))
+          ) {
+            const retryAfterMs = noteBackendRateLimit(
+              cleanBase,
+              res.headers.get('Retry-After'),
+              jsonErrDetail
+            );
+            return buildFallbackCandleResult(
+              params,
+              refreshedEntry,
+              true,
+              retryAfterMs,
+              'Rate limited — showing cached/fallback data'
+            );
+          }
+
+          const parsed = parseBackendCandlesResponse(json, params.timeframe);
+          const jsonSource =
+            json && typeof json === 'object'
+              ? String(json.source || '').trim()
+              : '';
+          const feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW' =
+            jsonSource === 'FREE_PREVIEW' ? 'FREE_PREVIEW' : 'UPSTOX_LIVE';
+
+          if (parsed.bars.length > 0) {
+            clearBackendRateLimit(cleanBase);
+            saveCachedCandles(cacheKey, parsed.bars, feedOrigin);
+            return {
+              bars: parsed.bars,
+              source: 'BACKEND',
+              feedOrigin,
+              rateLimited: false,
+              retryAfterMs: 0,
+            };
+          }
+
+          if (parsed.hasArray) {
+            clearBackendRateLimit(cleanBase);
+            if (refreshedEntry && refreshedEntry.bars.length > 0) {
+              return {
+                bars: refreshedEntry.bars,
+                source: 'CACHE',
+                feedOrigin: refreshedEntry.feedOrigin,
+                rateLimited: false,
+                retryAfterMs: 0,
+                cacheAgeMs: Date.now() - refreshedEntry.fetchedAtMs,
+              };
+            }
+            return {
+              bars: [],
+              source: 'EMPTY',
+              feedOrigin,
+              rateLimited: false,
+              retryAfterMs: 0,
+            };
+          }
+
+          lastErrorMsg = `Unexpected response from ${url} (missing candles array).`;
+          break;
+        }
+
+        let detail = '';
+        try {
+          const errJson = (await res.json()) as {
+            detail?: unknown;
+            error?: unknown;
+            message?: unknown;
+          };
+          const rawMsg = errJson?.detail ?? errJson?.error ?? errJson?.message;
+          if (typeof rawMsg === 'string' && rawMsg.trim()) {
+            detail = rawMsg.trim();
+          }
+        } catch {
+          // ignore non-JSON error body
+        }
+
+        if (
+          isRateLimitStatus(res.status, detail) ||
+          isRateLimitedErrorMessage(detail)
+        ) {
+          const retryAfterMs = noteBackendRateLimit(
+            cleanBase,
+            res.headers.get('Retry-After'),
+            detail || 'HTTP 429: Too many requests'
+          );
+          return buildFallbackCandleResult(
+            params,
+            refreshedEntry,
+            true,
+            retryAfterMs,
+            'Rate limited — showing cached/fallback data'
+          );
+        }
+
+        lastErrorMsg = `Backend returned HTTP ${res.status}${
+          detail ? `: ${detail}` : ''
+        }`;
+        if (res.status !== 404) {
+          break;
+        }
+      } catch (err) {
+        window.clearTimeout(timer);
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          lastErrorMsg = `Timed out waiting for ${params.timeframe} candles from ${cleanBase}.`;
+        } else {
+          lastErrorMsg = `Unable to reach FastAPI backend at ${cleanBase} — verify the backend server is running and reachable.`;
+        }
+        break;
+      }
+    }
+
+    if (refreshedEntry && refreshedEntry.bars.length > 0) {
+      return {
+        bars: refreshedEntry.bars,
+        source: 'CACHE',
+        feedOrigin: refreshedEntry.feedOrigin,
+        rateLimited: false,
+        retryAfterMs: 0,
+        cacheAgeMs: Date.now() - refreshedEntry.fetchedAtMs,
+        error: lastErrorMsg,
+      };
+    }
+
+    return {
+      bars: [],
+      source: 'EMPTY',
+      feedOrigin: 'UPSTOX_LIVE',
+      rateLimited: false,
+      retryAfterMs: 0,
+      error:
+        lastErrorMsg ||
+        `Failed to fetch ${params.timeframe} candles for ${symUpper} from ${cleanBase}.`,
+    };
+  });
 }
 
 export type DrawingTool =

@@ -85,11 +85,12 @@ import {
 } from './utils/strategyMath';
 import {
   computeSafePCR,
+  isRateLimitedErrorMessage,
   normalizeExpiryToIso,
   parseBackendExpiries,
   parseIncomingFeedPayload,
 } from './utils/feedParser';
-import { parseBackendCandlesResponse } from './utils/chartEngine';
+import { fetchCandlesWithCache } from './utils/chartEngine';
 import {
   DEFAULT_OI_ALERT_CONFIG,
   NseMarketStatus,
@@ -115,6 +116,7 @@ import {
 } from './data/fnoInstruments';
 import {
   buildBackendHeaders,
+  clearBackendRateLimit,
   clearStoredUpstoxSessionId,
   clearStoredUpstoxToken,
   clearStoredUserProfile,
@@ -122,6 +124,8 @@ import {
   deriveOptionChainWsUrl,
   exchangeUpstoxSessionCode,
   fetchUpstoxUserProfile,
+  getBackendRateLimitInfo,
+  getBackendRateLimitRemainingMs,
   getDefaultBackendRestUrl,
   getStoredFeedConfig,
   getStoredUpstoxLoggedOut,
@@ -129,11 +133,14 @@ import {
   getStoredUpstoxToken,
   getStoredUserForcedMock,
   getStoredUserProfile,
+  isRateLimitStatus,
   logoutBackendSession,
   normalizeRestBaseUrl,
+  noteBackendRateLimit,
   requestUpstoxLoginUrl,
   resolveActiveUpstoxSessionId,
   restoreBackendUpstoxSession,
+  runWithInFlightDedupe,
   sanitizeWebSocketUrl,
   setStoredFeedConfig,
   setStoredUpstoxLoggedOut,
@@ -141,6 +148,7 @@ import {
   setStoredUpstoxToken,
   setStoredUserForcedMock,
   setStoredUserProfile,
+  subscribeBackendRateLimit,
 } from './utils/backendConfig';
 import {
   RegisteredAccountPublic,
@@ -331,6 +339,23 @@ export default function App() {
   const [liveStatus, setLiveStatus] = useState<LiveConnectionStatus>('MOCK');
   const [liveError, setLiveError] = useState<string | null>(null);
   const [manualSnapshotBanner, setManualSnapshotBanner] = useState<string | null>(null);
+  const [rateLimitCooldownSec, setRateLimitCooldownSec] = useState<number>(0);
+
+  useEffect(() => {
+    const syncRateLimit = () => {
+      const info = getBackendRateLimitInfo(feedConfig.restUrl);
+      setRateLimitCooldownSec(
+        info.limited ? Math.ceil(info.remainingMs / 1000) : 0
+      );
+    };
+    syncRateLimit();
+    const unsub = subscribeBackendRateLimit(syncRateLimit);
+    const timer = window.setInterval(syncRateLimit, 1000);
+    return () => {
+      unsub();
+      window.clearInterval(timer);
+    };
+  }, [feedConfig.restUrl]);
 
   // OI Drop Alert State
   const [oiAlertConfig, setOiAlertConfig] = useState<OiAlertConfig>(() => {
@@ -1286,37 +1311,52 @@ export default function App() {
       if (!cleanBase) {
         return { ok: false, expiries: [] };
       }
-      const headers = buildBackendHeaders(cfg.apiToken);
-
-      const query = `symbol=${encodeURIComponent(sym)}`;
-      const endpoints = [
-        `${cleanBase}/api/expiries?${query}`,
-        `${cleanBase}/expiries?${query}`,
-      ];
-
-      for (const url of endpoints) {
-        const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), 2500);
-        try {
-          const res = await fetch(url, {
-            credentials: 'include',
-            headers,
-            signal: controller.signal,
-          });
-          window.clearTimeout(timeoutId);
-          if (res.ok) {
-            const json = await res.json();
-            const parsed = parseBackendExpiries(json);
-            if (parsed.length > 0) {
-              return { ok: true, expiries: parsed };
-            }
-          }
-        } catch {
-          window.clearTimeout(timeoutId);
-        }
+      if (getBackendRateLimitRemainingMs(cleanBase) > 0) {
+        return { ok: false, expiries: [] };
       }
 
-      return { ok: false, expiries: [] };
+      const symUpper = sym.trim().toUpperCase();
+      return runWithInFlightDedupe(`app-expiries:${cleanBase}|${symUpper}`, async () => {
+        const headers = buildBackendHeaders(cfg.apiToken);
+        const query = `symbol=${encodeURIComponent(symUpper)}`;
+        const endpoints = [
+          `${cleanBase}/api/expiries?${query}`,
+          `${cleanBase}/expiries?${query}`,
+        ];
+
+        for (const url of endpoints) {
+          const controller = new AbortController();
+          const timeoutId = window.setTimeout(() => controller.abort(), 3000);
+          try {
+            const res = await fetch(url, {
+              credentials: 'include',
+              headers,
+              signal: controller.signal,
+            });
+            window.clearTimeout(timeoutId);
+            if (res.status === 429) {
+              noteBackendRateLimit(
+                cleanBase,
+                res.headers.get('Retry-After'),
+                'HTTP 429: Too many requests'
+              );
+              return { ok: false, expiries: [], error: 'Rate limited' };
+            }
+            if (res.ok) {
+              const json = await res.json();
+              const parsed = parseBackendExpiries(json);
+              if (parsed.length > 0) {
+                clearBackendRateLimit(cleanBase);
+                return { ok: true, expiries: parsed };
+              }
+            }
+          } catch {
+            window.clearTimeout(timeoutId);
+          }
+        }
+
+        return { ok: false, expiries: [] };
+      });
     },
     []
   );
@@ -1335,88 +1375,119 @@ export default function App() {
             'Backend REST API URL is not configured. Set VITE_API_URL or configure it in Feed Settings.',
         };
       }
-      const headers = buildBackendHeaders(cfg.apiToken);
+
+      if (getBackendRateLimitRemainingMs(cleanBase) > 0) {
+        return { ok: false };
+      }
 
       const normalizedExpiry = expiryInput ? normalizeExpiryToIso(expiryInput) : '';
-      const query = normalizedExpiry
-        ? `symbol=${encodeURIComponent(sym)}&expiry=${encodeURIComponent(
-            normalizedExpiry
-          )}`
-        : `symbol=${encodeURIComponent(sym)}`;
-      const endpoints = [
-        `${cleanBase}/api/option-chain?${query}`,
-        `${cleanBase}/option-chain?${query}`,
-      ];
+      const symUpper = sym.trim().toUpperCase();
+      const dedupeKey = `app-chain:${cleanBase}|${symUpper}|${normalizedExpiry}`;
 
-      for (const url of endpoints) {
-        const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), 3500);
+      return runWithInFlightDedupe(dedupeKey, async () => {
+        const headers = buildBackendHeaders(cfg.apiToken);
+        const query = normalizedExpiry
+          ? `symbol=${encodeURIComponent(symUpper)}&expiry=${encodeURIComponent(
+              normalizedExpiry
+            )}`
+          : `symbol=${encodeURIComponent(symUpper)}`;
+        const endpoints = [
+          `${cleanBase}/api/option-chain?${query}`,
+          `${cleanBase}/option-chain?${query}`,
+        ];
 
-        try {
-          const res = await fetch(url, {
-            credentials: 'include',
-            headers,
-            signal: controller.signal,
-          });
-          window.clearTimeout(timeoutId);
+        for (const url of endpoints) {
+          const controller = new AbortController();
+          const timeoutId = window.setTimeout(() => controller.abort(), 3500);
 
-          if (res.ok) {
-            const json = await res.json();
-            const applied = applyParsedFeed(json, {
-              expectedSymbol: sym,
-              isRestSnapshot: true,
+          try {
+            const res = await fetch(url, {
+              credentials: 'include',
+              headers,
+              signal: controller.signal,
             });
-            if (!applied.ok) {
+            window.clearTimeout(timeoutId);
+
+            if (res.ok) {
+              const json = await res.json();
+              const applied = applyParsedFeed(json, {
+                expectedSymbol: symUpper,
+                isRestSnapshot: true,
+              });
+              if (!applied.ok) {
+                if (applied.error && isRateLimitedErrorMessage(applied.error)) {
+                  noteBackendRateLimit(
+                    cleanBase,
+                    res.headers.get('Retry-After'),
+                    applied.error
+                  );
+                  return { ok: false, url };
+                }
+                return {
+                  ok: false,
+                  url,
+                  isEmpty: applied.isEmpty,
+                  error:
+                    applied.error ||
+                    `Invalid or mismatched payload returned from ${url}`,
+                };
+              }
+              clearBackendRateLimit(cleanBase);
+              return { ok: true, url };
+            }
+
+            if (res.status !== 404) {
+              let errDetail = '';
+              try {
+                const errJson = await res.json();
+                if (errJson && typeof errJson === 'object') {
+                  errDetail =
+                    (errJson as Record<string, string>).detail ||
+                    (errJson as Record<string, string>).error ||
+                    (errJson as Record<string, string>).message ||
+                    '';
+                }
+              } catch {
+                // ignore non-json error body
+              }
+
+              if (
+                isRateLimitStatus(res.status, errDetail) ||
+                isRateLimitedErrorMessage(errDetail)
+              ) {
+                noteBackendRateLimit(
+                  cleanBase,
+                  res.headers.get('Retry-After'),
+                  errDetail || 'HTTP 429: Too many requests'
+                );
+                return { ok: false, url };
+              }
+
               return {
                 ok: false,
                 url,
-                isEmpty: applied.isEmpty,
-                error:
-                  applied.error ||
-                  `Invalid or mismatched payload returned from ${url}`,
+                error: `REST ${res.status} ${res.statusText}${
+                  errDetail ? `: ${errDetail}` : ''
+                } (${url})`,
               };
             }
-            return { ok: true, url };
+          } catch (err) {
+            window.clearTimeout(timeoutId);
+            const msg =
+              err instanceof DOMException && err.name === 'AbortError'
+                ? `REST request timed out at ${url}`
+                : err instanceof Error
+                ? `REST ${err.name}: ${err.message} at ${url}`
+                : `REST connection failed at ${url}`;
+            return { ok: false, url, error: msg };
           }
-
-          if (res.status !== 404) {
-            let errDetail = '';
-            try {
-              const errJson = await res.json();
-              if (errJson && typeof errJson === 'object') {
-                errDetail =
-                  (errJson as Record<string, string>).detail ||
-                  (errJson as Record<string, string>).error ||
-                  (errJson as Record<string, string>).message ||
-                  '';
-              }
-            } catch {
-              // ignore non-json error body
-            }
-            return {
-              ok: false,
-              url,
-              error: `REST ${res.status} ${res.statusText}${
-                errDetail ? `: ${errDetail}` : ''
-              } (${url})`,
-            };
-          }
-        } catch (err) {
-          window.clearTimeout(timeoutId);
-          const msg =
-            err instanceof DOMException && err.name === 'AbortError'
-              ? `REST request timed out at ${url}`
-              : err instanceof Error
-              ? `REST ${err.name}: ${err.message} at ${url}`
-              : `REST connection failed at ${url}`;
-          return { ok: false, url, error: msg };
         }
-      }
 
-      return {
-        ok: false,
-        error: `No option-chain REST endpoint (404) at ${cleanBase}`,
-      };
+        return {
+          ok: false,
+          error: `No option-chain REST endpoint (404) at ${cleanBase}`,
+        };
+      });
     },
     [applyParsedFeed]
   );
@@ -1428,132 +1499,145 @@ export default function App() {
       if (!symUpper || symUpper === 'INDIAVIX') return;
       const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
       if (!cleanBase) return;
-      const headers = buildBackendHeaders(cfg.apiToken);
+      if (getBackendRateLimitRemainingMs(cleanBase) > 0) return;
+
       const normExp = expiryInput ? normalizeExpiryToIso(expiryInput) : '';
-      const query = normExp
-        ? `symbol=${encodeURIComponent(symUpper)}&expiry=${encodeURIComponent(normExp)}`
-        : `symbol=${encodeURIComponent(symUpper)}`;
+      const dedupeKey = `app-ext-chain:${cleanBase}|${symUpper}|${normExp}`;
 
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 3500);
-      try {
-        const res = await fetch(`${cleanBase}/api/option-chain?${query}`, {
-          credentials: 'include',
-          headers,
-          signal: controller.signal,
-        });
-        window.clearTimeout(timeoutId);
-        if (!res.ok) return;
-        const json = await res.json();
-        const inst =
-          fnoInstrumentsRef.current.find((i) => i.symbol === symUpper) ||
-          getBuiltinInstrument(symUpper);
-        const parsed = parseIncomingFeedPayload(
-          json,
-          [],
-          inst?.spot ?? 1500,
-          7,
-          true
-        );
-        if (!parsed) return;
+      await runWithInFlightDedupe(dedupeKey, async () => {
+        if (getBackendRateLimitRemainingMs(cleanBase) > 0) return;
+        const headers = buildBackendHeaders(cfg.apiToken);
+        const query = normExp
+          ? `symbol=${encodeURIComponent(symUpper)}&expiry=${encodeURIComponent(normExp)}`
+          : `symbol=${encodeURIComponent(symUpper)}`;
 
-        const rawSource =
-          json &&
-          typeof json === 'object' &&
-          typeof (json as Record<string, unknown>).source === 'string'
-            ? String((json as Record<string, unknown>).source)
-            : undefined;
-        const resolvedSpot = parsed.spot ?? inst?.spot ?? 1500;
-        const resolvedPrev = parsed.prevClose ?? inst?.prevClose ?? resolvedSpot;
-        const resolvedFut =
-          parsed.futPrice ?? inst?.futPrice ?? Number((resolvedSpot * 1.002).toFixed(2));
-        const resolvedExp = normalizeExpiryToIso(parsed.expiry || normExp);
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 3500);
+        try {
+          const res = await fetch(`${cleanBase}/api/option-chain?${query}`, {
+            credentials: 'include',
+            headers,
+            signal: controller.signal,
+          });
+          window.clearTimeout(timeoutId);
+          if (res.status === 429) {
+            noteBackendRateLimit(
+              cleanBase,
+              res.headers.get('Retry-After'),
+              'HTTP 429: Too many requests'
+            );
+            return;
+          }
+          if (!res.ok) return;
+          const json = await res.json();
+          const inst =
+            fnoInstrumentsRef.current.find((i) => i.symbol === symUpper) ||
+            getBuiltinInstrument(symUpper);
+          const parsed = parseIncomingFeedPayload(
+            json,
+            [],
+            inst?.spot ?? 1500,
+            7,
+            true
+          );
+          if (!parsed) return;
+          if (parsed.error && isRateLimitedErrorMessage(parsed.error)) {
+            noteBackendRateLimit(cleanBase, null, parsed.error);
+            return;
+          }
 
-        syncLiveCachesFromFeed({
-          sym: symUpper,
-          expiryIso: resolvedExp || normExp,
-          spot: resolvedSpot,
-          prevClose: resolvedPrev,
-          futPrice: resolvedFut,
-          indiaVix: parsed.indiaVix,
-          ivp: parsed.ivp,
-          pcr: parsed.pcr,
-          maxPain: parsed.maxPain,
-          chain: parsed.chain ?? [],
-          source: rawSource,
-        });
-      } catch {
-        window.clearTimeout(timeoutId);
-      }
+          clearBackendRateLimit(cleanBase);
+
+          const rawSource =
+            json &&
+            typeof json === 'object' &&
+            typeof (json as Record<string, unknown>).source === 'string'
+              ? String((json as Record<string, unknown>).source)
+              : undefined;
+          const resolvedSpot = parsed.spot ?? inst?.spot ?? 1500;
+          const resolvedPrev = parsed.prevClose ?? inst?.prevClose ?? resolvedSpot;
+          const resolvedFut =
+            parsed.futPrice ?? inst?.futPrice ?? Number((resolvedSpot * 1.002).toFixed(2));
+          const resolvedExp = normalizeExpiryToIso(parsed.expiry || normExp);
+
+          syncLiveCachesFromFeed({
+            sym: symUpper,
+            expiryIso: resolvedExp || normExp,
+            spot: resolvedSpot,
+            prevClose: resolvedPrev,
+            futPrice: resolvedFut,
+            indiaVix: parsed.indiaVix,
+            ivp: parsed.ivp,
+            pcr: parsed.pcr,
+            maxPain: parsed.maxPain,
+            chain: parsed.chain ?? [],
+            source: rawSource,
+          });
+        } catch {
+          window.clearTimeout(timeoutId);
+        }
+      });
     },
     [syncLiveCachesFromFeed]
   );
 
-  // Background helper: fetch lightweight 1D candles for any F&O symbol or INDIAVIX
+  // Background helper: fetch lightweight 1D candles for any F&O symbol or INDIAVIX (cached + deduped + 429 guarded)
   const fetchLiveCandleQuote = useCallback(
     async (cfg: FeedConfig, targetSym: string) => {
       const symUpper = targetSym.trim().toUpperCase();
       if (!symUpper) return;
       const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
       if (!cleanBase) return;
-      const headers = buildBackendHeaders(cfg.apiToken);
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 3500);
+      if (getBackendRateLimitRemainingMs(cleanBase) > 0) return;
 
-      try {
-        const res = await fetch(
-          `${cleanBase}/api/candles?symbol=${encodeURIComponent(
-            symUpper
-          )}&instrument=SPOT&interval=1D`,
-          { credentials: 'include', headers, signal: controller.signal }
-        );
-        window.clearTimeout(timeoutId);
-        if (!res.ok) return;
-        const json = await res.json();
-        const parsedCandles = parseBackendCandlesResponse(json, '1D');
-        const root =
-          json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
-        const rawSource =
-          typeof root.source === 'string' ? root.source : undefined;
+      const existingQuote = liveQuotesRef.current[symUpper];
+      const inst =
+        symUpper === 'INDIAVIX'
+          ? undefined
+          : fnoInstrumentsRef.current.find((i) => i.symbol === symUpper) ||
+            getBuiltinInstrument(symUpper);
 
-        const bars = parsedCandles.bars;
-        const lastBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
-        const prevBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
+      const res = await fetchCandlesWithCache({
+        restUrl: cfg.restUrl,
+        apiToken: cfg.apiToken,
+        symbol: symUpper,
+        timeframe: '1D',
+        instrumentMode: 'SPOT',
+        fallbackPrice: existingQuote?.spot ?? inst?.spot,
+      });
 
-        const spotVal = lastBar?.close ?? Number(root.spot ?? root.last_price ?? 0);
-        if (!(spotVal > 0)) return;
-        const existingQuote = liveQuotesRef.current[symUpper];
-        const inst =
-          symUpper === 'INDIAVIX'
-            ? undefined
-            : fnoInstrumentsRef.current.find((i) => i.symbol === symUpper) ||
-              getBuiltinInstrument(symUpper);
-
-        const prevCloseVal =
-          prevBar?.close ??
-          lastBar?.open ??
-          inst?.prevClose ??
-          existingQuote?.prevClose ??
-          spotVal;
-        const futVal =
-          existingQuote?.futPrice ??
-          (inst?.futPrice && inst.spot > 0
-            ? Number((spotVal + (inst.futPrice - inst.spot)).toFixed(2))
-            : Number((spotVal * 1.002).toFixed(2)));
-
-        syncLiveCachesFromFeed({
-          sym: symUpper,
-          spot: Number(spotVal.toFixed(2)),
-          prevClose: Number(prevCloseVal.toFixed(2)),
-          futPrice: futVal,
-          pcr: existingQuote?.pcr,
-          maxPain: existingQuote?.maxPain,
-          chain: [],
-          source: rawSource,
-        });
-      } catch {
-        window.clearTimeout(timeoutId);
+      if (res.rateLimited || res.source === 'FALLBACK' || res.bars.length === 0) {
+        return;
       }
+
+      const bars = res.bars;
+      const lastBar = bars[bars.length - 1];
+      const prevBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
+      const spotVal = lastBar?.close ?? 0;
+      if (!(spotVal > 0)) return;
+
+      const prevCloseVal =
+        prevBar?.close ??
+        lastBar?.open ??
+        inst?.prevClose ??
+        existingQuote?.prevClose ??
+        spotVal;
+      const futVal =
+        existingQuote?.futPrice ??
+        (inst?.futPrice && inst.spot > 0
+          ? Number((spotVal + (inst.futPrice - inst.spot)).toFixed(2))
+          : Number((spotVal * 1.002).toFixed(2)));
+
+      syncLiveCachesFromFeed({
+        sym: symUpper,
+        spot: Number(spotVal.toFixed(2)),
+        prevClose: Number(prevCloseVal.toFixed(2)),
+        futPrice: futVal,
+        pcr: existingQuote?.pcr,
+        maxPain: existingQuote?.maxPain,
+        chain: [],
+        source: res.feedOrigin,
+      });
     },
     [syncLiveCachesFromFeed]
   );
@@ -1562,33 +1646,55 @@ export default function App() {
     async (targetSymbols: string[], force = false) => {
       if (feedModeRef.current !== 'LIVE') return;
       const cfg = feedConfigRef.current;
+      const cleanBase = normalizeRestBaseUrl(cfg.restUrl);
+      if (!cleanBase) return;
+      if (getBackendRateLimitRemainingMs(cleanBase) > 0) return;
+
       const now = Date.now();
       const activeUpper = symbolRef.current.trim().toUpperCase();
+      const freshnessMs = force ? 20_000 : 45_000;
 
       const unique = Array.from(
         new Set(targetSymbols.map((s) => s.trim().toUpperCase()).filter(Boolean))
       ).filter((symUpper) => {
         if (symUpper === activeUpper) return false;
-        if (force) return true;
         const existing = liveQuotesRef.current[symUpper];
-        return !existing || now - existing.updatedAt > 10_000;
+        return !existing || now - existing.updatedAt > freshnessMs;
       });
 
       if (unique.length === 0) return;
 
-      const batchSize = 5;
-      for (let i = 0; i < unique.length; i += batchSize) {
-        if (feedModeRef.current !== 'LIVE') break;
-        const chunk = unique.slice(i, i + batchSize);
-        await Promise.all(
-          chunk.map((symUpper) => {
-            if (['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX'].includes(symUpper)) {
-              return fetchExternalOptionChainSnapshot(cfg, symUpper);
+      return runWithInFlightDedupe(
+        `sync-batch:${unique.join(',')}`,
+        async () => {
+          const batchSize = 2;
+          for (let i = 0; i < unique.length; i += batchSize) {
+            if (feedModeRef.current !== 'LIVE') break;
+            if (getBackendRateLimitRemainingMs(cleanBase) > 0) break;
+
+            const chunk = unique.slice(i, i + batchSize);
+            await Promise.all(
+              chunk.map((symUpper) => {
+                if (
+                  ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX'].includes(
+                    symUpper
+                  )
+                ) {
+                  return fetchExternalOptionChainSnapshot(cfg, symUpper);
+                }
+                return fetchLiveCandleQuote(cfg, symUpper);
+              })
+            );
+
+            if (
+              i + batchSize < unique.length &&
+              getBackendRateLimitRemainingMs(cleanBase) === 0
+            ) {
+              await new Promise((resolve) => window.setTimeout(resolve, 350));
             }
-            return fetchLiveCandleQuote(cfg, symUpper);
-          })
-        );
-      }
+          }
+        }
+      );
     },
     [fetchExternalOptionChainSnapshot, fetchLiveCandleQuote]
   );
@@ -1597,6 +1703,7 @@ export default function App() {
     (force = true) => {
       if (feedModeRef.current !== 'LIVE') return;
       const cfg = feedConfigRef.current;
+      if (getBackendRateLimitRemainingMs(cfg.restUrl) > 0) return;
       void fetchLiveCandleQuote(cfg, 'INDIAVIX');
 
       let extraCodes: string[] = [];
@@ -1629,6 +1736,7 @@ export default function App() {
   const refreshOffActiveContracts = useCallback(() => {
     if (feedModeRef.current !== 'LIVE') return;
     const cfg = feedConfigRef.current;
+    if (getBackendRateLimitRemainingMs(cfg.restUrl) > 0) return;
     const activeSym = symbolRef.current.trim().toUpperCase();
     const activeExpIso = normalizeExpiryToIso(
       selectedExpiryRef.current.id || selectedExpiryRef.current.shortLabel
@@ -1675,12 +1783,12 @@ export default function App() {
     void fetchLiveCandleQuote(feedConfigRef.current, 'INDIAVIX');
 
     if (activeTab === 'WATCHLIST') {
-      refreshWatchlistLive(true);
+      refreshWatchlistLive(false);
       const timer = window.setInterval(() => {
         if (feedModeRef.current === 'LIVE' && activeTabRef.current === 'WATCHLIST') {
-          refreshWatchlistLive(true);
+          refreshWatchlistLive(false);
         }
-      }, 4500);
+      }, 12_000);
       return () => window.clearInterval(timer);
     }
 
@@ -1688,7 +1796,7 @@ export default function App() {
       if (feedModeRef.current === 'LIVE') {
         void fetchLiveCandleQuote(feedConfigRef.current, 'INDIAVIX');
       }
-    }, 20_000);
+    }, 30_000);
     return () => window.clearInterval(vixTimer);
   }, [feedMode, activeTab, fetchLiveCandleQuote, refreshWatchlistLive]);
 
@@ -1707,7 +1815,7 @@ export default function App() {
       if (feedModeRef.current === 'LIVE') {
         refreshOffActiveContracts();
       }
-    }, 3500);
+    }, 6000);
 
     return () => window.clearInterval(timer);
   }, [
@@ -1722,7 +1830,7 @@ export default function App() {
     refreshOffActiveContracts,
   ]);
 
-  // 3. Live F&O Explorer / Heatmap / Breadth quote polling
+  // 3. Live F&O Explorer / Heatmap / Breadth quote polling (throttled & cached)
   useEffect(() => {
     const needsUniverseSync =
       activeTab === 'HOME' ||
@@ -1743,10 +1851,10 @@ export default function App() {
       if (feedModeRef.current === 'LIVE') {
         void syncSymbolsBatch(
           fnoInstrumentsRef.current.slice(0, 24).map((i) => i.symbol),
-          true
+          false
         );
       }
-    }, 15_000);
+    }, 45_000);
 
     return () => window.clearInterval(timer);
   }, [feedMode, activeTab, analyseSubTool, syncSymbolsBatch]);
@@ -2980,7 +3088,31 @@ export default function App() {
             </button>
           </div>
         )}
-        {feedMode === 'LIVE' && liveError && (
+        {rateLimitCooldownSec > 0 && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-900"
+          >
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-amber-500" />
+              <span className="font-medium">
+                Rate limited — showing cached/fallback data
+              </span>
+              <span className="font-mono text-[11px] opacity-80">
+                (auto-retry in {rateLimitCooldownSec}s)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => clearBackendRateLimit(feedConfig.restUrl)}
+              className="rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              Retry Now
+            </button>
+          </div>
+        )}
+        {feedMode === 'LIVE' && liveError && rateLimitCooldownSec === 0 && (
           <div
             role="status"
             className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs ${
@@ -3107,7 +3239,7 @@ export default function App() {
               }
               handleSelectAnalyseTool(tool);
             }}
-            onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
+            onSyncSymbols={(syms) => void syncSymbolsBatch(syms, false)}
           />
         )}
         {activeTab === 'OPTION_CHAIN' && (
@@ -3413,7 +3545,7 @@ export default function App() {
                     setIsBasketOpen(true);
                   }}
                   liveQuotesBySymbol={liveQuotesBySymbol}
-                  onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
+                  onSyncSymbols={(syms) => void syncSymbolsBatch(syms, false)}
                 />
               </ErrorBoundary>
             )}
@@ -3433,7 +3565,7 @@ export default function App() {
                 liveQuotesBySymbol={liveQuotesBySymbol}
                 feedMode={feedMode}
                 liveStatus={liveStatus}
-                onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
+                onSyncSymbols={(syms) => void syncSymbolsBatch(syms, false)}
                 onOpenIndexChain={(sym) => {
                   handleChangeSymbol(sym);
                   setActiveTab('OPTION_CHAIN');
@@ -3525,7 +3657,7 @@ export default function App() {
                 instruments={fnoInstruments}
                 liveQuotesBySymbol={liveQuotesBySymbol}
                 feedMode={feedMode}
-                onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
+                onSyncSymbols={(syms) => void syncSymbolsBatch(syms, false)}
                 onOpenIndexChain={(sym) => {
                   handleChangeSymbol(sym);
                   setActiveTab('OPTION_CHAIN');
@@ -3698,7 +3830,7 @@ export default function App() {
           setIsBasketOpen(true);
         }}
         liveQuotesBySymbol={liveQuotesBySymbol}
-        onSyncSymbols={(syms) => void syncSymbolsBatch(syms, true)}
+        onSyncSymbols={(syms) => void syncSymbolsBatch(syms, false)}
       />
 
       <FeedConfigModal
