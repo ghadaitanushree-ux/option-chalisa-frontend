@@ -285,7 +285,8 @@ export const MarketBiasPanel: React.FC<MarketBiasPanelProps> = ({
     const zeroY = padT + plotH * 0.5;
     const halfH = plotH * 0.5;
     const slotW = buckets.length > 0 ? plotW / buckets.length : plotW;
-    const barW = Math.max(4, Math.min(13, slotW * 0.34));
+    const barW = Math.max(1.6, Math.min(13, slotW * 0.36));
+    const barGap = slotW > 9 ? 1 : 0.35;
 
     const yFor = (val: number) => zeroY - (val / bound) * halfH;
 
@@ -302,6 +303,7 @@ export const MarketBiasPanel: React.FC<MarketBiasPanelProps> = ({
       bound,
       slotW,
       barW,
+      barGap,
       yFor,
       buckets,
     };
@@ -1162,50 +1164,53 @@ export const MarketBiasPanel: React.FC<MarketBiasPanelProps> = ({
                   />
                 )}
 
-                {/* Data Point Markers */}
-                {oiChart.coords.map((c, i) => (
-                  <g key={`oi-pt-${c.bucket.bucketSec}-${i}`}>
-                    <circle
-                      cx={c.x}
-                      cy={c.ceY}
-                      r={hoveredOiIdx === i ? 4.5 : 2.1}
-                      fill="#F23645"
-                      stroke={
-                        hoveredOiIdx === i
-                          ? isDark
-                            ? '#0d1117'
-                            : '#ffffff'
-                          : 'none'
-                      }
-                      strokeWidth={hoveredOiIdx === i ? 1.6 : 0}
-                    />
-                    <circle
-                      cx={c.x}
-                      cy={c.peY}
-                      r={hoveredOiIdx === i ? 4.5 : 2.1}
-                      fill="#089981"
-                      stroke={
-                        hoveredOiIdx === i
-                          ? isDark
-                            ? '#0d1117'
-                            : '#ffffff'
-                          : 'none'
-                      }
-                      strokeWidth={hoveredOiIdx === i ? 1.6 : 0}
-                    />
-                  </g>
-                ))}
+                {/* Data Point Markers (hover/endpoint always shown; all dots on 15m/1H) */}
+                {oiChart.coords.map((c, i) => {
+                  const isHover = hoveredOiIdx === i;
+                  const isEnd = i === oiChart.coords.length - 1;
+                  const showIdleDots = oiChart.coords.length <= 30;
+                  if (!isHover && !isEnd && !showIdleDots) return null;
+                  const r = isHover ? 4.5 : isEnd ? 3.1 : 2.0;
+                  const strokeColor = isHover
+                    ? isDark
+                      ? '#0d1117'
+                      : '#ffffff'
+                    : 'none';
+                  return (
+                    <g key={`oi-pt-${c.bucket.bucketSec}-${i}`}>
+                      <circle
+                        cx={c.x}
+                        cy={c.ceY}
+                        r={r}
+                        fill="#F23645"
+                        stroke={strokeColor}
+                        strokeWidth={isHover ? 1.6 : 0}
+                      />
+                      <circle
+                        cx={c.x}
+                        cy={c.peY}
+                        r={r}
+                        fill="#089981"
+                        stroke={strokeColor}
+                        strokeWidth={isHover ? 1.6 : 0}
+                      />
+                    </g>
+                  );
+                })}
 
-                {/* X-Axis Timestamps */}
+                {/* Full-Session X-Axis Timestamps (09:15 -> 15:30 IST) */}
                 {oiChart.coords
-                  .filter(
-                    (_, i) =>
+                  .filter((_, i) => {
+                    const len = oiChart.coords.length;
+                    if (len <= 8) return true;
+                    return (
                       i === 0 ||
-                      i === Math.floor(oiChart.coords.length / 3) ||
-                      i === Math.floor((oiChart.coords.length * 2) / 3) ||
-                      i === oiChart.coords.length - 1 ||
-                      oiChart.coords.length <= 7
-                  )
+                      i === Math.floor((len - 1) * 0.25) ||
+                      i === Math.floor((len - 1) * 0.5) ||
+                      i === Math.floor((len - 1) * 0.75) ||
+                      i === len - 1
+                    );
+                  })
                   .map((c, idx) => (
                     <text
                       key={`oi-x-${idx}`}
@@ -1458,27 +1463,29 @@ export const MarketBiasPanel: React.FC<MarketBiasPanelProps> = ({
                       />
                     )}
                     <rect
-                      x={centerX - ivChart.barW - 1}
+                      x={centerX - ivChart.barW - ivChart.barGap}
                       y={ceTop}
                       width={ivChart.barW}
                       height={ceH}
-                      rx={1.5}
+                      rx={ivChart.barW >= 3 ? 1.5 : 0.75}
                       fill={b.ceIvDelta >= 0 ? '#f59e0b' : '#38bdf8'}
                       fillOpacity={0.9}
                     />
                     <rect
-                      x={centerX + 1}
+                      x={centerX + ivChart.barGap}
                       y={peTop}
                       width={ivChart.barW}
                       height={peH}
-                      rx={1.5}
+                      rx={ivChart.barW >= 3 ? 1.5 : 0.75}
                       fill={b.peIvDelta >= 0 ? '#fb923c' : '#0ea5e9'}
                       fillOpacity={0.78}
                     />
-                    {(i === 0 ||
-                      i === Math.floor(ivChart.buckets.length / 2) ||
-                      i === ivChart.buckets.length - 1 ||
-                      ivChart.buckets.length <= 8) && (
+                    {(ivChart.buckets.length <= 8 ||
+                      i === 0 ||
+                      i === Math.floor((ivChart.buckets.length - 1) * 0.25) ||
+                      i === Math.floor((ivChart.buckets.length - 1) * 0.5) ||
+                      i === Math.floor((ivChart.buckets.length - 1) * 0.75) ||
+                      i === ivChart.buckets.length - 1) && (
                       <text
                         x={centerX}
                         y={ivChart.H - 6}

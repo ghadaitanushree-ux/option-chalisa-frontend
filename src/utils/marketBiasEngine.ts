@@ -508,13 +508,27 @@ export function buildMarketBiasSummary(params: {
       ? nowSec
       : sessionEndSec;
 
-  // Use real intraday candle bars if they belong to the selected index and aren't date-only daily bars
-  const usableIntradayBars =
-    activePaneSymbol.toUpperCase() === indexSymbol &&
-    activeBars.length >= 8 &&
-    activeBars[activeBars.length - 1].timeSec - activeBars[0].timeSec <= 5 * 86400
-      ? activeBars.slice(-36)
-      : [];
+  // Use real intraday candle bars from the latest session if they belong to the selected index
+  const latestSessionBars = (() => {
+    if (
+      activePaneSymbol.toUpperCase() !== indexSymbol ||
+      activeBars.length < 8
+    ) {
+      return [] as CandleBar[];
+    }
+    const lastBar = activeBars[activeBars.length - 1];
+    const spanSec = lastBar.timeSec - activeBars[0].timeSec;
+    if (spanSec > 7 * 86400 && spanSec / Math.max(activeBars.length - 1, 1) >= 43200) {
+      // Daily/weekly/monthly bars — not intraday
+      return [] as CandleBar[];
+    }
+    const lastDayIst = formatIstDateStr(lastBar.timeSec * 1000);
+    const sameDayBars = activeBars.filter(
+      (b) => formatIstDateStr(b.timeSec * 1000) === lastDayIst
+    );
+    return sameDayBars.length >= 6 ? sameDayBars : activeBars.slice(-96);
+  })();
+  const usableIntradayBars = latestSessionBars;
 
   if (usableIntradayBars.length >= 8) {
     const startBar = usableIntradayBars[0];
@@ -621,15 +635,35 @@ export function buildMarketBiasSummary(params: {
         });
       }
     }
-    // Keep chart clean with latest max 44 points
-    if (contributionSeries.length > 44) {
-      contributionSeries.splice(0, contributionSeries.length - 44);
+    // Keep chart bounded reasonably while retaining full session points
+    if (contributionSeries.length > 96) {
+      contributionSeries.splice(0, contributionSeries.length - 96);
     }
   }
 
-  // 3. Build OI & IV Change Series for selected interval (5m, 15m, 1H)
+  // 3. Build Full Trading Session (09:15 IST -> 15:30 IST / effectiveEndSec) OI & IV Series
   const stepSec = intervalToSec(interval);
-  const bucketCount = interval === '1H' ? 7 : interval === '15m' ? 14 : 15;
+  const alignedEndSec =
+    sessionStartSec +
+    Math.max(0, Math.floor((effectiveEndSec - sessionStartSec) / stepSec)) *
+      stepSec;
+
+  const bucketTimes: number[] = [];
+  for (let t = sessionStartSec; t <= alignedEndSec; t += stepSec) {
+    bucketTimes.push(t);
+  }
+  if (bucketTimes.length === 0) {
+    bucketTimes.push(sessionStartSec);
+  }
+  // Ensure 15:30 IST (or effectiveEndSec) close point is represented (especially for 1H: 15:15 -> 15:30)
+  const lastBucketTime = bucketTimes[bucketTimes.length - 1];
+  if (effectiveEndSec - lastBucketTime >= 300) {
+    bucketTimes.push(effectiveEndSec);
+  } else if (bucketTimes.length === 1 && effectiveEndSec > sessionStartSec) {
+    bucketTimes.push(effectiveEndSec);
+  }
+
+  const bucketCount = bucketTimes.length;
 
   const resolveBucketSpotPrice = (
     targetSec: number,
@@ -703,24 +737,29 @@ export function buildMarketBiasSummary(params: {
     realTotalPeOiChg = indexChgPct < 0 ? -1250000 : 5100000;
   }
 
-  // Align buckets cleanly to IST market buckets ending near effectiveEndSec
-  const latestBucketStartSec =
-    sessionStartSec +
-    Math.max(0, Math.floor((effectiveEndSec - sessionStartSec) / stepSec)) *
-      stepSec;
-
   const symbolLiveChainSamples = liveChainHistory.filter(
     (s) => s.symbol.toUpperCase() === indexSymbol
   );
 
   const histogramBuckets: OiIvHistogramBucket[] = [];
-  const scaleBias = interval === '1H' ? 0.24 : interval === '15m' ? 0.14 : interval === '10m' ? 0.11 : 0.08;
+  const scaleBias =
+    interval === '1H'
+      ? 0.24
+      : interval === '15m'
+      ? 0.085
+      : interval === '10m'
+      ? 0.065
+      : 0.04;
+  const cePhase = hashSeed(`${indexSymbol}-ce-phase`) * Math.PI * 2;
+  const pePhase = hashSeed(`${indexSymbol}-pe-phase`) * Math.PI * 2;
 
-  for (let i = bucketCount - 1; i >= 0; i--) {
-    const bStartSec = latestBucketStartSec - i * stepSec;
-    const bEndSec = bStartSec + stepSec;
-    const idxFromStart = bucketCount - 1 - i;
-    const isLatest = i === 0;
+  for (let idx = 0; idx < bucketCount; idx++) {
+    const bStartSec = bucketTimes[idx];
+    const bEndSec =
+      idx < bucketCount - 1 ? bucketTimes[idx + 1] : bStartSec + stepSec;
+    const isLatest = idx === bucketCount - 1;
+    const progress = bucketCount > 1 ? idx / (bucketCount - 1) : 1;
+    const stepsFromEnd = bucketCount - 1 - idx;
 
     // Check if we captured real live option chain snapshots in both start & end of this bucket
     const prevSample = [...symbolLiveChainSamples]
@@ -746,7 +785,7 @@ export function buildMarketBiasSummary(params: {
       histogramBuckets.push({
         bucketSec: bStartSec,
         label: formatHmIst(bStartSec),
-        spotPrice: resolveBucketSpotPrice(bEndSec, isLatest, currSample.spot),
+        spotPrice: resolveBucketSpotPrice(bStartSec, isLatest, currSample.spot),
         ceOiDelta,
         peOiDelta,
         netOiFlow: peOiDelta - ceOiDelta,
@@ -761,23 +800,48 @@ export function buildMarketBiasSummary(params: {
       continue;
     }
 
-    // Reconstruct deterministic bucket anchored to real chain OI Change & IV regime
+    // Reconstruct smooth deterministic intraday series across full 09:15-15:30 session
+    const bucketSpot = resolveBucketSpotPrice(bStartSec, isLatest);
+    const prevBucketSpot =
+      idx > 0
+        ? histogramBuckets[idx - 1].spotPrice
+        : indexPrevClose;
+    const localPriceReturnPct =
+      prevBucketSpot > 0
+        ? ((bucketSpot - prevBucketSpot) / prevBucketSpot) * 100
+        : 0;
+
     const seedA = hashSeed(`${indexSymbol}-${interval}-oi-${bStartSec}`);
     const seedB = hashSeed(`${indexSymbol}-${interval}-iv-${bStartSec}`);
-    const waveA = (seedA - 0.42) * 1.4;
-    const waveB = (seedB - 0.44) * 1.4;
+    const smoothCeWave =
+      Math.sin(progress * Math.PI * 3.4 + cePhase) * 0.55 +
+      Math.cos(progress * Math.PI * 6.8 + cePhase) * 0.25 +
+      (seedA - 0.5) * 0.45;
+    const smoothPeWave =
+      Math.sin(progress * Math.PI * 3.1 + pePhase) * 0.55 +
+      Math.cos(progress * Math.PI * 6.2 + pePhase) * 0.25 +
+      (seedB - 0.5) * 0.45;
 
     const avgBucketScale =
       Math.max(Math.abs(realTotalCeOiChg), Math.abs(realTotalPeOiChg), 600000) *
       scaleBias;
 
+    // Spot drop tends to attract Call writing / Put unwinding; spot rally attracts Put writing / Call unwinding
+    const cePriceSensitivity = -localPriceReturnPct * avgBucketScale * 1.4;
+    const pePriceSensitivity = localPriceReturnPct * avgBucketScale * 1.4;
+
+    const baseCeFlow =
+      (realTotalCeOiChg / Math.max(bucketCount * 0.55, 1)) * (0.45 + 0.55 * progress);
+    const basePeFlow =
+      (realTotalPeOiChg / Math.max(bucketCount * 0.55, 1)) * (0.45 + 0.55 * progress);
+
     const rawCeDelta = isLatest
-      ? realTotalCeOiChg * scaleBias * 1.15
-      : (realTotalCeOiChg / bucketCount) * 0.65 + waveA * avgBucketScale * 0.72;
+      ? realTotalCeOiChg * Math.max(scaleBias, 0.08) * 0.85
+      : baseCeFlow + smoothCeWave * avgBucketScale * 0.78 + cePriceSensitivity;
 
     const rawPeDelta = isLatest
-      ? realTotalPeOiChg * scaleBias * 1.15
-      : (realTotalPeOiChg / bucketCount) * 0.65 + waveB * avgBucketScale * 0.72;
+      ? realTotalPeOiChg * Math.max(scaleBias, 0.08) * 0.85
+      : basePeFlow + smoothPeWave * avgBucketScale * 0.78 + pePriceSensitivity;
 
     const ceOiDelta = Math.round(rawCeDelta);
     const peOiDelta = Math.round(rawPeDelta);
@@ -786,30 +850,30 @@ export function buildMarketBiasSummary(params: {
 
     // IV Add vs Unwind (% points)
     const ivVolScale =
-      interval === '1H' ? 0.52 : interval === '15m' ? 0.28 : interval === '10m' ? 0.22 : 0.16;
+      interval === '1H' ? 0.52 : interval === '15m' ? 0.24 : interval === '10m' ? 0.19 : 0.13;
     const trendIvBias =
       indexChgPct < -0.5 ? 0.12 : indexChgPct > 0.5 ? -0.1 : 0.0;
     const ceIvDelta = Number(
       (
-        ((seedB - 0.48) * 1.7 + trendIvBias * (idxFromStart % 3 === 0 ? 1 : 0.4)) *
+        ((seedB - 0.48) * 1.7 + trendIvBias * (idx % 3 === 0 ? 1 : 0.4)) *
         ivVolScale
       ).toFixed(2)
     );
     const peIvDelta = Number(
       (
-        ((seedA - 0.46) * 1.7 + trendIvBias * (idxFromStart % 2 === 0 ? 1 : 0.5)) *
+        ((seedA - 0.46) * 1.7 + trendIvBias * (idx % 2 === 0 ? 1 : 0.5)) *
         ivVolScale
       ).toFixed(2)
     );
     const atmIvDelta = Number(((ceIvDelta + peIvDelta) / 2).toFixed(2));
     const atmIvLevel = Number(
-      Math.max(8, realAtmIv - (i * trendIvBias * 0.08 + atmIvDelta * 0.35)).toFixed(2)
+      Math.max(8, realAtmIv - (stepsFromEnd * trendIvBias * 0.04 + atmIvDelta * 0.35)).toFixed(2)
     );
 
     histogramBuckets.push({
       bucketSec: bStartSec,
       label: formatHmIst(bStartSec),
-      spotPrice: resolveBucketSpotPrice(bEndSec, isLatest),
+      spotPrice: bucketSpot,
       ceOiDelta,
       peOiDelta,
       netOiFlow: peOiDelta - ceOiDelta,
