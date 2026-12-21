@@ -10,7 +10,15 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Calendar, Clock, Minus, Pencil, Plus, RotateCcw } from 'lucide-react';
+import {
+  Calendar,
+  Clock,
+  HelpCircle,
+  Minus,
+  Pencil,
+  Plus,
+  RotateCcw,
+} from 'lucide-react';
 import {
   ExpiryOption,
   OptionChainRow,
@@ -28,10 +36,17 @@ import {
   formatDurationRemaining,
   formatIstDateTimeSummary,
   formatIstTime12h,
+  getATMStrike,
   getIstComponents,
+  getLotSize,
   istDateTimeToEpochMs,
+  resolveLegExpiryTimestampMs,
   resolveNearestExpiryTimestampMs,
 } from '../utils/strategyMath';
+import {
+  MINUTES_PER_YEAR,
+  blackScholesFromMinutes,
+} from '../utils/blackScholes';
 import { formatNiftyPrice, formatSignedINR } from '../utils/formatters';
 
 interface PayoffChartProps {
@@ -40,6 +55,7 @@ interface PayoffChartProps {
   chain: OptionChainRow[];
   expiries: ExpiryOption[];
   spot: number;
+  futPrice?: number;
   expiry: ExpiryOption;
   metrics: StrategyMetrics;
   onEditInChain?: () => void;
@@ -132,6 +148,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
   chain,
   expiries,
   spot,
+  futPrice,
   expiry,
   metrics,
   onEditInChain,
@@ -141,6 +158,9 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
   const [targetSpotOverride, setTargetSpotOverride] = useState<number | null>(null);
   const [spotInputText, setSpotInputText] = useState<string>('');
   const [ivShift, setIvShift] = useState<number>(0);
+  const [strikeIvDeltas, setStrikeIvDeltas] = useState<Record<string, number>>({});
+  const [multiplyByLotSize, setMultiplyByLotSize] = useState<boolean>(false);
+  const [multiplyByLots, setMultiplyByLots] = useState<boolean>(true);
   const [rangePercent, setRangePercent] = useState<number>(5);
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
@@ -160,10 +180,11 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
-  // Reset simulated target spot when switching underlying symbol
+  // Reset simulated target spot and per-strike IV overrides when switching underlying symbol
   useEffect(() => {
     setTargetSpotOverride(null);
     setSpotInputText('');
+    setStrikeIvDeltas({});
   }, [symbolLabel]);
 
   // Reset simulated time when switching active expiry tab
@@ -286,7 +307,8 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
         metrics.breakevens,
         clampedTargetMs,
         minMs,
-        effectiveTargetSpot
+        effectiveTargetSpot,
+        strikeIvDeltas
       ),
     [
       activeLegs,
@@ -300,6 +322,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       clampedTargetMs,
       minMs,
       effectiveTargetSpot,
+      strikeIvDeltas,
     ]
   );
 
@@ -317,7 +340,8 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       expiries,
       spot,
       clampedTargetMs,
-      minMs
+      minMs,
+      strikeIvDeltas
     );
     const expiryAtTarget = computeExpiryPnlAtSpot(effectiveTargetSpot, activeLegs);
     return { projectedProfit, expiryAtTarget };
@@ -331,6 +355,234 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
     spot,
     clampedTargetMs,
     minMs,
+    strikeIvDeltas,
+  ]);
+
+  const chainRowMap = useMemo(() => {
+    const map = new Map<number, OptionChainRow>();
+    for (const row of chain) map.set(row.strike, row);
+    return map;
+  }, [chain]);
+
+  const strikewiseRows = useMemo(() => {
+    const grouped = new Map<
+      string,
+      {
+        key: string;
+        strike: number;
+        expiryId: string;
+        expiryLabel: string;
+        types: Set<'CE' | 'PE'>;
+      }
+    >();
+
+    for (const leg of activeLegs) {
+      const key = `${leg.expiry}::${leg.strike}`;
+      let entry = grouped.get(key);
+      if (!entry) {
+        const expObj = expiries.find(
+          (e) => e.id === leg.expiry || e.shortLabel === leg.expiry
+        );
+        entry = {
+          key,
+          strike: leg.strike,
+          expiryId: leg.expiry,
+          expiryLabel: expObj?.shortLabel ?? leg.expiry,
+          types: new Set<'CE' | 'PE'>(),
+        };
+        grouped.set(key, entry);
+      }
+      entry.types.add(leg.type);
+    }
+
+    return Array.from(grouped.values())
+      .sort((a, b) => b.strike - a.strike || a.expiryId.localeCompare(b.expiryId))
+      .map((item) => {
+        const row = chainRowMap.get(item.strike);
+        const callIv =
+          row && Number.isFinite(row.call.iv) && row.call.iv > 1
+            ? row.call.iv
+            : null;
+        const putIv =
+          row && Number.isFinite(row.put.iv) && row.put.iv > 1
+            ? row.put.iv
+            : null;
+
+        let baseIv = 14.5;
+        if (item.types.size === 1) {
+          const onlyType = item.types.has('CE') ? 'CE' : 'PE';
+          const candidate = onlyType === 'CE' ? callIv : putIv;
+          baseIv = candidate ?? callIv ?? putIv ?? 14.5;
+        } else if (callIv !== null && putIv !== null) {
+          baseIv = (callIv + putIv) / 2;
+        } else {
+          baseIv = callIv ?? putIv ?? 14.5;
+        }
+
+        const perStrikeDelta = strikeIvDeltas[item.key] ?? 0;
+        const totalDelta = Number((ivShift + perStrikeDelta).toFixed(2));
+        const effectiveIv = Math.max(1, Number((baseIv + totalDelta).toFixed(1)));
+
+        return {
+          ...item,
+          baseIv: Number(baseIv.toFixed(1)),
+          perStrikeDelta,
+          totalDelta,
+          effectiveIv,
+        };
+      });
+  }, [activeLegs, expiries, chainRowMap, strikeIvDeltas, ivShift]);
+
+  const hasCustomIv =
+    Math.abs(ivShift) > 0.001 ||
+    strikewiseRows.some((r) => Math.abs(r.perStrikeDelta) > 0.001);
+
+  const targetGreeks = useMemo(() => {
+    let delta = 0;
+    let theta = 0;
+    let decay = 0;
+    let gamma = 0;
+    let vega = 0;
+
+    for (const leg of activeLegs) {
+      const sideSign = leg.side === 'BUY' ? 1 : -1;
+      const lotsFactor = multiplyByLots ? Math.max(0, leg.lots) : 1;
+      const lotSizeFactor = multiplyByLotSize ? getLotSize(leg.symbol) : 1;
+      const multiplier = lotsFactor * lotSizeFactor;
+
+      const row = chainRowMap.get(leg.strike);
+      const quote = row ? (leg.type === 'CE' ? row.call : row.put) : undefined;
+      const rawIv = quote?.iv ?? 14.5;
+      const baseIv = Number.isFinite(rawIv) && rawIv > 1 ? rawIv : 14.5;
+      const strikeKey = `${leg.expiry}::${leg.strike}`;
+      const effectiveIv = Math.max(
+        baseIv + ivShift + (strikeIvDeltas[strikeKey] ?? 0),
+        1
+      );
+
+      const legExpiryMs = resolveLegExpiryTimestampMs(
+        leg,
+        expiry.daysToExpiry,
+        expiries,
+        minMs
+      );
+      const totalMins = Math.max((legExpiryMs - minMs) / 60_000, 0);
+      const remMins = Math.max((legExpiryMs - clampedTargetMs) / 60_000, 0);
+
+      const bsTarget = blackScholesFromMinutes(
+        effectiveTargetSpot,
+        leg.strike,
+        remMins,
+        effectiveIv,
+        leg.type,
+        0
+      );
+
+      delta += sideSign * bsTarget.delta * multiplier;
+      theta += sideSign * bsTarget.theta * multiplier;
+      gamma += sideSign * bsTarget.gamma * multiplier;
+      vega += sideSign * bsTarget.vega * multiplier;
+
+      if (!isAtNow && totalMins > remMins) {
+        const bsNow = blackScholesFromMinutes(
+          effectiveTargetSpot,
+          leg.strike,
+          totalMins,
+          effectiveIv,
+          leg.type,
+          0
+        );
+        decay += sideSign * (bsTarget.price - bsNow.price) * multiplier;
+      } else {
+        decay += sideSign * bsTarget.theta * multiplier;
+      }
+    }
+
+    return { delta, theta, decay, gamma, vega };
+  }, [
+    activeLegs,
+    chainRowMap,
+    ivShift,
+    strikeIvDeltas,
+    expiry.daysToExpiry,
+    expiries,
+    minMs,
+    clampedTargetMs,
+    effectiveTargetSpot,
+    multiplyByLots,
+    multiplyByLotSize,
+    isAtNow,
+  ]);
+
+  const targetDayFutures = useMemo(() => {
+    const baseFut = futPrice && Number.isFinite(futPrice) && futPrice > 0 ? futPrice : spot;
+    const adjusted = Math.max(0, baseFut + (effectiveTargetSpot - spot));
+    return {
+      label: `${expiry.shortLabel} FUT`,
+      price: adjusted,
+    };
+  }, [futPrice, spot, effectiveTargetSpot, expiry.shortLabel]);
+
+  const stdDevStats = useMemo(() => {
+    const atmStrike = getATMStrike(spot, chain);
+    const atmRow = chainRowMap.get(atmStrike);
+    const atmCallIv =
+      atmRow && Number.isFinite(atmRow.call.iv) && atmRow.call.iv > 1
+        ? atmRow.call.iv
+        : null;
+    const atmPutIv =
+      atmRow && Number.isFinite(atmRow.put.iv) && atmRow.put.iv > 1
+        ? atmRow.put.iv
+        : null;
+    const baseAtmIv =
+      atmCallIv !== null && atmPutIv !== null
+        ? (atmCallIv + atmPutIv) / 2
+        : atmCallIv ?? atmPutIv ?? 14.5;
+
+    const activeDeltas = strikewiseRows.map((r) => r.perStrikeDelta);
+    const avgStrikeDelta =
+      activeDeltas.length > 0
+        ? activeDeltas.reduce((acc, v) => acc + v, 0) / activeDeltas.length
+        : 0;
+    const sigma = Math.max(baseAtmIv + ivShift + avgStrikeDelta, 1) / 100;
+
+    const horizonMinutes =
+      minutesRemaining > 0
+        ? minutesRemaining
+        : totalMinutesSpan > 0
+        ? totalMinutesSpan
+        : 1440;
+    const T = horizonMinutes / MINUTES_PER_YEAR;
+    const sd1Pts = effectiveTargetSpot * sigma * Math.sqrt(T);
+    const sd1Pct = effectiveTargetSpot > 0 ? (sd1Pts / effectiveTargetSpot) * 100 : 0;
+    const sd2Pts = sd1Pts * 2;
+    const sd2Pct = sd1Pct * 2;
+
+    return {
+      ivUsed: Number((sigma * 100).toFixed(1)),
+      horizonDays: horizonMinutes / 1440,
+      sd1: {
+        pts: sd1Pts,
+        pct: sd1Pct,
+        lower: Math.max(0, effectiveTargetSpot - sd1Pts),
+        upper: effectiveTargetSpot + sd1Pts,
+      },
+      sd2: {
+        pts: sd2Pts,
+        pct: sd2Pct,
+        lower: Math.max(0, effectiveTargetSpot - sd2Pts),
+        upper: effectiveTargetSpot + sd2Pts,
+      },
+    };
+  }, [
+    spot,
+    chain,
+    chainRowMap,
+    strikewiseRows,
+    ivShift,
+    minutesRemaining,
+    totalMinutesSpan,
+    effectiveTargetSpot,
   ]);
 
   const { zeroOffset } = useMemo(() => {
@@ -535,11 +787,31 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
     setSpotInputText(Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2));
   };
 
+  const handleAdjustStrikeIv = (key: string, baseIv: number, deltaStep: number) => {
+    setStrikeIvDeltas((prev) => {
+      const current = prev[key] ?? 0;
+      const next = Number((current + deltaStep).toFixed(2));
+      const minAllowedDelta = Number((1 - baseIv - ivShift).toFixed(2));
+      const clamped = Math.max(minAllowedDelta, Math.min(40, next));
+      if (Math.abs(clamped) < 0.001) {
+        const { [key]: _removed, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, [key]: clamped };
+    });
+  };
+
+  const handleResetIvs = () => {
+    setIvShift(0);
+    setStrikeIvDeltas({});
+  };
+
   const handleResetAll = () => {
     setTargetTimestampMs(null);
     setTargetSpotOverride(null);
     setSpotInputText('');
     setIvShift(0);
+    setStrikeIvDeltas({});
   };
 
   const statusText = useMemo(() => {
@@ -575,7 +847,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       className="flex flex-col rounded-lg border border-slate-200 bg-white shadow-xs xl:h-full xl:min-h-0 xl:overflow-y-auto overscroll-contain"
     >
       {/* Header & Legend */}
-      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-t-lg border-b border-slate-200 bg-white px-4 py-3">
+      <div className="sticky top-0 z-20 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-t-lg border-b border-slate-200 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.06)]">
         <div className="flex flex-wrap items-center gap-4">
           <h2 className="font-display text-sm font-bold text-slate-900">
             Payoff Chart
@@ -1092,7 +1364,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
               </span>
               <button
                 type="button"
-                disabled={isAtNow && !isTargetSpotModified && ivShift === 0}
+                disabled={isAtNow && !isTargetSpotModified && !hasCustomIv}
                 onClick={handleResetAll}
                 className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-slate-400 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
               >
@@ -1232,7 +1504,365 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Sensibull-style Scrolled Analytics: Strikewise IVs | Greeks | Target Day Futures & SD */}
+      <div className="grid shrink-0 grid-cols-1 divide-y divide-slate-200 border-t border-slate-200 bg-white md:grid-cols-12 md:divide-x md:divide-y-0">
+        {/* Column 1: Strikewise IVs */}
+        <div className="flex flex-col px-4 py-3.5 md:col-span-5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[13px] font-semibold text-slate-900">
+              Strikewise IVs
+            </h3>
+            <button
+              type="button"
+              disabled={!hasCustomIv}
+              onClick={handleResetIvs}
+              className="text-xs font-semibold text-blue-600 transition-colors hover:text-blue-700 disabled:cursor-not-allowed disabled:text-slate-400 whitespace-nowrap shrink-0"
+            >
+              Reset IVs
+            </button>
+          </div>
+
+          {/* Global Offset Stepper (synced with Implied Volatility Shift slider) */}
+          <div className="mt-3 flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <span className="text-xs font-medium text-slate-600">Offset</span>
+            <div className="inline-flex items-center rounded border border-slate-200 bg-white">
+              <button
+                type="button"
+                aria-label="Decrease global IV offset"
+                onClick={() =>
+                  setIvShift((prev) => Math.max(-10, Number((prev - 0.5).toFixed(1))))
+                }
+                className="px-2 py-1 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900"
+              >
+                <Minus className="h-3 w-3" />
+              </button>
+              <span className="min-w-[44px] border-x border-slate-200 px-2 py-1 text-center font-mono text-xs font-semibold tabular-nums text-slate-800">
+                {ivShift > 0 ? `+${ivShift}` : ivShift}
+              </span>
+              <button
+                type="button"
+                aria-label="Increase global IV offset"
+                onClick={() =>
+                  setIvShift((prev) => Math.min(10, Number((prev + 0.5).toFixed(1))))
+                }
+                className="px-2 py-1 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+
+          {/* Per-Strike IV Table */}
+          {strikewiseRows.length === 0 ? (
+            <div className="py-5 text-center text-xs text-slate-400">
+              Add active legs to adjust strikewise IVs.
+            </div>
+          ) : (
+            <div className="mt-2.5 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="text-[11px] font-medium text-slate-400">
+                    <th className="pb-2 pr-2 font-medium">Strike</th>
+                    <th className="pb-2 pr-2 font-medium">Expiry</th>
+                    <th className="pb-2 pr-2 text-center font-medium">IV</th>
+                    <th className="pb-2 text-right font-medium">Chg</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {strikewiseRows.map((row) => {
+                    const chgColor =
+                      row.totalDelta > 0.01
+                        ? 'text-emerald-600'
+                        : row.totalDelta < -0.01
+                        ? 'text-rose-600'
+                        : 'text-slate-400';
+                    const chgText =
+                      row.totalDelta > 0.01
+                        ? `(+${row.totalDelta.toFixed(1)})`
+                        : row.totalDelta < -0.01
+                        ? `(${row.totalDelta.toFixed(1)})`
+                        : '(0.0)';
+
+                    return (
+                      <tr key={row.key}>
+                        <td className="py-2 pr-2 font-mono font-semibold tabular-nums text-slate-800 whitespace-nowrap">
+                          {row.strike}
+                        </td>
+                        <td className="py-2 pr-2 text-[11px] text-slate-600 whitespace-nowrap">
+                          {row.expiryLabel}
+                        </td>
+                        <td className="py-2 pr-2">
+                          <div className="mx-auto inline-flex items-center rounded border border-slate-200 bg-white">
+                            <button
+                              type="button"
+                              aria-label={`Decrease IV for ${row.strike}`}
+                              onClick={() =>
+                                handleAdjustStrikeIv(row.key, row.baseIv, -0.1)
+                              }
+                              className="px-1.5 py-0.5 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="min-w-[40px] border-x border-slate-200 px-1.5 py-0.5 text-center font-mono text-[11px] font-semibold tabular-nums text-slate-900">
+                              {row.effectiveIv.toFixed(1)}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Increase IV for ${row.strike}`}
+                              onClick={() =>
+                                handleAdjustStrikeIv(row.key, row.baseIv, 0.1)
+                              }
+                              className="px-1.5 py-0.5 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </td>
+                        <td
+                          className={`py-2 text-right font-mono text-[11px] font-medium tabular-nums whitespace-nowrap ${chgColor}`}
+                        >
+                          {chgText}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* Column 2: Greeks */}
+        <div className="flex flex-col px-4 py-3.5 md:col-span-4">
+          <h3 className="text-[13px] font-semibold text-slate-900">Greeks</h3>
+
+          <div className="mt-2.5 space-y-2 rounded-md border border-slate-100 bg-slate-50/90 px-3 py-2.5">
+            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-700 select-none">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={multiplyByLotSize}
+                onClick={() => setMultiplyByLotSize((prev) => !prev)}
+                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                  multiplyByLotSize ? 'bg-blue-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                    multiplyByLotSize ? 'translate-x-3.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+              <span className="text-[11px] font-medium">Multiply by Lot Size</span>
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-700 select-none">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={multiplyByLots}
+                onClick={() => setMultiplyByLots((prev) => !prev)}
+                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                  multiplyByLots ? 'bg-blue-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                    multiplyByLots ? 'translate-x-3.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+              <span className="text-[11px] font-medium">
+                Multiply by Number of Lots
+              </span>
+            </label>
+          </div>
+
+          <div className="mt-2 divide-y divide-slate-100 text-xs">
+            {[
+              {
+                label: 'Delta',
+                tip: 'Expected change in strategy P&L for a 1-point rise in spot.',
+                value: activeLegs.length === 0 ? '—' : targetGreeks.delta.toFixed(2),
+                tone: 'text-slate-800',
+              },
+              {
+                label: 'Theta',
+                tip: 'Expected daily P&L impact from 1 day of time decay.',
+                value:
+                  activeLegs.length === 0
+                    ? '—'
+                    : Math.abs(targetGreeks.theta) >= 10
+                    ? Math.round(targetGreeks.theta).toLocaleString('en-IN')
+                    : targetGreeks.theta.toFixed(1),
+                tone:
+                  activeLegs.length === 0
+                    ? 'text-slate-400'
+                    : targetGreeks.theta > 0.05
+                    ? 'text-emerald-600'
+                    : targetGreeks.theta < -0.05
+                    ? 'text-rose-600'
+                    : 'text-slate-800',
+              },
+              {
+                label: 'Decay',
+                tip: isAtNow
+                  ? 'Projected 1-day time decay at current spot & IV.'
+                  : 'Projected P&L change from pure time decay between Now and Target Date/Time.',
+                value:
+                  activeLegs.length === 0
+                    ? '—'
+                    : (() => {
+                        const val = Math.abs(targetGreeks.decay) >= 10
+                          ? Math.round(targetGreeks.decay)
+                          : Number(targetGreeks.decay.toFixed(1));
+                        const formatted =
+                          Math.abs(val) >= 10
+                            ? Math.abs(val).toLocaleString('en-IN')
+                            : Math.abs(val).toFixed(1);
+                        return val > 0
+                          ? `+${formatted}`
+                          : val < 0
+                          ? `-${formatted}`
+                          : '0';
+                      })(),
+                tone:
+                  activeLegs.length === 0
+                    ? 'text-slate-400'
+                    : targetGreeks.decay > 0.05
+                    ? 'text-emerald-600'
+                    : targetGreeks.decay < -0.05
+                    ? 'text-rose-600'
+                    : 'text-slate-800',
+              },
+              {
+                label: 'Gamma',
+                tip: 'Rate of change of Delta for a 1-point move in spot.',
+                value:
+                  activeLegs.length === 0
+                    ? '—'
+                    : multiplyByLotSize
+                    ? targetGreeks.gamma.toFixed(3)
+                    : targetGreeks.gamma.toFixed(5),
+                tone: 'text-slate-800',
+              },
+              {
+                label: 'Vega',
+                tip: 'Expected change in strategy P&L for a +1% shift in implied volatility.',
+                value:
+                  activeLegs.length === 0
+                    ? '—'
+                    : Math.abs(targetGreeks.vega) >= 10
+                    ? Math.round(targetGreeks.vega).toLocaleString('en-IN')
+                    : targetGreeks.vega.toFixed(1),
+                tone: 'text-slate-800',
+              },
+            ].map((row) => (
+              <div
+                key={row.label}
+                className="flex items-center justify-between py-2"
+              >
+                <span
+                  title={row.tip}
+                  className="inline-flex items-center gap-1 text-slate-600"
+                >
+                  <span>{row.label}</span>
+                  <HelpCircle
+                    className="h-3 w-3 text-slate-400"
+                    aria-hidden="true"
+                  />
+                </span>
+                <span
+                  className={`font-mono font-semibold tabular-nums ${row.tone}`}
+                >
+                  {row.value}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Column 3: Target Day Futures Prices & Standard Deviation */}
+        <div className="flex flex-col gap-5 px-4 py-3.5 md:col-span-3">
+          {/* Target Day Futures Prices */}
+          <div>
+            <h3 className="inline-flex items-center gap-1 text-[13px] font-semibold text-slate-900">
+              <span>Target Day Futures Prices</span>
+              <HelpCircle
+                className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                aria-hidden="true"
+              />
+            </h3>
+            <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-600 whitespace-nowrap">
+                {targetDayFutures.label}
+              </span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">
+                {targetDayFutures.price.toFixed(2)}
+              </span>
+            </div>
+          </div>
+
+          {/* Standard Deviation */}
+          <div className="border-t border-slate-100 pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3
+                title={`Computed using ${stdDevStats.ivUsed}% ATM IV over ${stdDevStats.horizonDays.toFixed(2)} days`}
+                className="inline-flex items-center gap-1 text-[13px] font-semibold text-slate-900"
+              >
+                <span>Standard Deviation</span>
+                <HelpCircle
+                  className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                  aria-hidden="true"
+                />
+              </h3>
+            </div>
+
+            <table className="mt-2.5 w-full text-xs">
+              <thead>
+                <tr className="text-[11px] font-medium text-slate-400">
+                  <th className="pb-2 text-left font-medium">SD</th>
+                  <th className="pb-2 text-left font-medium">Points</th>
+                  <th className="pb-2 text-right font-medium">Price</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                <tr>
+                  <td className="py-2 pr-1.5 font-sans text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                    1 SD
+                  </td>
+                  <td className="py-2 pr-1.5 text-[11px] text-slate-700 whitespace-nowrap">
+                    {stdDevStats.sd1.pts.toFixed(1)}{' '}
+                    <span className="text-slate-500">
+                      ({stdDevStats.sd1.pct.toFixed(1)}%)
+                    </span>
+                  </td>
+                  <td className="py-2 text-right text-[11px] leading-snug text-slate-800 whitespace-nowrap">
+                    <div>{stdDevStats.sd1.lower.toFixed(1)}</div>
+                    <div>{stdDevStats.sd1.upper.toFixed(1)}</div>
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-1.5 font-sans text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                    2 SD
+                  </td>
+                  <td className="py-2 pr-1.5 text-[11px] text-slate-700 whitespace-nowrap">
+                    {stdDevStats.sd2.pts.toFixed(1)}{' '}
+                    <span className="text-slate-500">
+                      ({stdDevStats.sd2.pct.toFixed(1)}%)
+                    </span>
+                  </td>
+                  <td className="py-2 text-right text-[11px] leading-snug text-slate-800 whitespace-nowrap">
+                    <div>{stdDevStats.sd2.lower.toFixed(1)}</div>
+                    <div>{stdDevStats.sd2.upper.toFixed(1)}</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </section>
   );
 };
-

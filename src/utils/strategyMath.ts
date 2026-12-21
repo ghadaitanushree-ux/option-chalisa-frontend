@@ -365,7 +365,8 @@ export function computeTargetPnlAtSpot(
   expiries?: ExpiryOption[],
   referenceSpot?: number,
   targetTimestampMs?: number,
-  nowTimestampMs?: number
+  nowTimestampMs?: number,
+  strikeIvDeltaMap?: Record<string, number>
 ): number {
   let total = 0;
   const rowMap = new Map<number, OptionChainRow>();
@@ -444,7 +445,9 @@ export function computeTargetPnlAtSpot(
       }
     }
 
-    const effectiveIV = Math.max(calibratedIV + ivShiftPercent, 1);
+    const strikeKey = `${leg.expiry}::${leg.strike}`;
+    const perStrikeDelta = strikeIvDeltaMap?.[strikeKey] ?? 0;
+    const effectiveIV = Math.max(calibratedIV + ivShiftPercent + perStrikeDelta, 1);
     const bsTarget = blackScholesFromMinutes(
       spot,
       leg.strike,
@@ -758,7 +761,8 @@ export function buildPayoffSeries(
   breakevens: number[] = [],
   targetTimestampMs?: number,
   nowTimestampMs?: number,
-  targetSpot?: number
+  targetSpot?: number,
+  strikeIvDeltaMap?: Record<string, number>
 ): PayoffChartPoint[] {
   const activeLegs = legs.filter((l) => l.enabled);
   const center = spot > 0 ? spot : 25000;
@@ -850,7 +854,8 @@ export function buildPayoffSeries(
       expiries,
       spot,
       targetTimestampMs,
-      nowTimestampMs
+      nowTimestampMs,
+      strikeIvDeltaMap
     ),
   }));
 }

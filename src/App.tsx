@@ -3353,6 +3353,15 @@ export default function App() {
                         setLegs([]);
                         setSelectedLegId(null);
                       }}
+                      orders={orders}
+                      draftPortfolios={draftPortfolios}
+                      onLoadStrategy={handleLoadStrategyIntoBuilder}
+                      onSaveDraft={handleSaveDraft}
+                      onDeleteDraft={(id) =>
+                        setDraftPortfolios((prev) => prev.filter((d) => d.id !== id))
+                      }
+                      onTradeAll={handleExecutePaperTrade}
+                      onLearnStrategies={() => setTradeSubTool('LEARN_STRATEGIES')}
                     />
                   </div>
                   <div className="xl:col-span-7 xl:h-full xl:min-h-0 xl:overflow-hidden">
@@ -3362,6 +3371,7 @@ export default function App() {
                       chain={chain}
                       expiries={expiries}
                       spot={spot}
+                      futPrice={futPrice}
                       expiry={selectedExpiry}
                       metrics={strategyMetrics}
                       onEditInChain={() => handleEditStrategyInOptionChain()}

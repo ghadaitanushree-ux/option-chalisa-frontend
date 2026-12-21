@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   CandlestickChart,
+  Check,
   ChevronDown,
   Info,
   Minus,
+  MoreHorizontal,
   Pencil,
   Plus,
   RotateCcw,
@@ -14,14 +17,23 @@ import {
 } from 'lucide-react';
 import { FnoInstrument } from '../data/fnoInstruments';
 import {
+  DraftPortfolio,
   ExpiryOption,
   OptionChainRow,
+  OrderRecord,
   StrategyLeg,
   StrategyMetrics,
   StrategyPresetKey,
 } from '../types/options';
 import { getLotSize } from '../utils/strategyMath';
 import { formatINR, formatSignedINR } from '../utils/formatters';
+import {
+  BuilderLibraryTab,
+  SavedStrategyItem,
+  StrategyLibraryTabs,
+} from './StrategyLibraryTabs';
+
+const SAVED_STRATEGIES_STORAGE_KEY = 'option_chalisa_saved_strategies_v1';
 
 interface StrategyBuilderProps {
   symbol: string;
@@ -49,14 +61,14 @@ interface StrategyBuilderProps {
   onUpdateLeg: (id: string, patch: Partial<StrategyLeg>) => void;
   onRemoveLeg: (id: string) => void;
   onClearLegs: () => void;
+  orders?: OrderRecord[];
+  draftPortfolios?: DraftPortfolio[];
+  onLoadStrategy?: (legs: StrategyLeg[]) => void;
+  onSaveDraft?: (name: string, legs: StrategyLeg[]) => void;
+  onDeleteDraft?: (id: string) => void;
+  onTradeAll?: () => number;
+  onLearnStrategies?: () => void;
 }
-
-const PRESETS: { key: StrategyPresetKey; label: string }[] = [
-  { key: 'LONG_STRADDLE', label: 'Long Straddle' },
-  { key: 'SHORT_STRANGLE', label: 'Short Strangle' },
-  { key: 'BULL_CALL_SPREAD', label: 'Bull Call Spread' },
-  { key: 'IRON_CONDOR', label: 'Iron Condor' },
-];
 
 export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
   symbol,
@@ -84,18 +96,66 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
   onUpdateLeg,
   onRemoveLeg,
   onClearLegs,
+  orders = [],
+  draftPortfolios = [],
+  onLoadStrategy,
+  onSaveDraft,
+  onDeleteDraft,
+  onTradeAll,
+  onLearnStrategies,
 }) => {
   const [symbolMenuOpen, setSymbolMenuOpen] = useState(false);
   const [symbolQuery, setSymbolQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | 'INDEX' | 'STOCK'>('ALL');
   const [infoOpen, setInfoOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [libraryTab, setLibraryTab] = useState<BuilderLibraryTab>('READY_MADE');
+  const [multiplier, setMultiplier] = useState<number>(1);
+  const [netShift, setNetShift] = useState<number>(0);
+  const [draftFlash, setDraftFlash] = useState(false);
+  const [tradeFlash, setTradeFlash] = useState<number | null>(null);
+  const [savedStrategies, setSavedStrategies] = useState<SavedStrategyItem[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(SAVED_STRATEGIES_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
 
   const pickerContainerRef = useRef<HTMLDivElement | null>(null);
   const infoContainerRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!symbolMenuOpen && !infoOpen) return;
+    try {
+      window.localStorage.setItem(
+        SAVED_STRATEGIES_STORAGE_KEY,
+        JSON.stringify(savedStrategies)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [savedStrategies]);
+
+  // Reset shift/multiplier feedback when switching symbol or clearing legs
+  useEffect(() => {
+    setNetShift(0);
+    setMultiplier(1);
+  }, [symbol]);
+
+  useEffect(() => {
+    if (legs.length === 0) {
+      setNetShift(0);
+      setMultiplier(1);
+    }
+  }, [legs.length]);
+
+  useEffect(() => {
+    if (!symbolMenuOpen && !infoOpen && !moreMenuOpen) return;
     let timer: number | undefined;
     if (symbolMenuOpen) {
       timer = window.setTimeout(() => {
@@ -117,11 +177,19 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
       ) {
         setInfoOpen(false);
       }
+      if (
+        moreMenuOpen &&
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(e.target as Node)
+      ) {
+        setMoreMenuOpen(false);
+      }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSymbolMenuOpen(false);
         setInfoOpen(false);
+        setMoreMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -131,7 +199,7 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [symbolMenuOpen, infoOpen]);
+  }, [symbolMenuOpen, infoOpen, moreMenuOpen]);
 
   const activeInstrument = useMemo(
     () => instruments.find((i) => i.symbol === symbol),
@@ -196,6 +264,213 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
 
   const isDebit = metrics.netPremium > 0;
   const isCredit = metrics.netPremium < 0;
+  const activeLegs = useMemo(() => legs.filter((l) => l.enabled), [legs]);
+  const lotSize = getLotSize(symbol);
+  const strikeStep = useMemo(() => {
+    if (chain.length >= 2) {
+      const diff = Math.abs(chain[1].strike - chain[0].strike);
+      if (diff > 0 && Number.isFinite(diff)) return diff;
+    }
+    return activeInstrument?.strikeStep ?? (spot >= 40000 ? 100 : spot >= 10000 ? 50 : 25);
+  }, [chain, activeInstrument, spot]);
+
+  const distinctSortedStrikes = useMemo(
+    () => Array.from(new Set(activeLegs.map((l) => l.strike))).sort((a, b) => a - b),
+    [activeLegs]
+  );
+
+  const currentWidth =
+    distinctSortedStrikes.length >= 2
+      ? distinctSortedStrikes[distinctSortedStrikes.length - 1] -
+        distinctSortedStrikes[0]
+      : null;
+
+  const currentHedgeDistance = useMemo(() => {
+    const sells = activeLegs.filter((l) => l.side === 'SELL');
+    const buys = activeLegs.filter((l) => l.side === 'BUY');
+    if (sells.length > 0 && buys.length > 0) {
+      let best = Infinity;
+      for (const s of sells) {
+        for (const b of buys) {
+          if (s.type === b.type) {
+            const dist = Math.abs(b.strike - s.strike);
+            if (dist > 0 && dist < best) best = dist;
+          }
+        }
+      }
+      if (Number.isFinite(best)) return best;
+    }
+    return currentWidth;
+  }, [activeLegs, currentWidth]);
+
+  const findClosestChainStrike = (target: number): number => {
+    if (chain.length === 0) return target;
+    return chain.reduce((prev, curr) =>
+      Math.abs(curr.strike - target) < Math.abs(prev.strike - target) ? curr : prev
+    ).strike;
+  };
+
+  const applyUpdatedLegs = (nextLegs: StrategyLeg[]) => {
+    if (onLoadStrategy) {
+      onLoadStrategy(nextLegs);
+      return;
+    }
+    nextLegs.forEach((next) => {
+      const prev = legs.find((l) => l.id === next.id);
+      if (prev && (prev.strike !== next.strike || prev.entryPrice !== next.entryPrice || prev.lots !== next.lots)) {
+        onUpdateLeg(next.id, {
+          strike: next.strike,
+          entryPrice: next.entryPrice,
+          lots: next.lots,
+        });
+      }
+    });
+  };
+
+  const handleShiftAll = (direction: -1 | 1) => {
+    if (activeLegs.length === 0) return;
+    const delta = direction * strikeStep;
+    const nextLegs = legs.map((leg) => {
+      if (!leg.enabled) return leg;
+      const nextStrike = findClosestChainStrike(leg.strike + delta);
+      const nextLtp = getCurrentLtp(nextStrike, leg.type);
+      return {
+        ...leg,
+        strike: nextStrike,
+        entryPrice: nextLtp > 0 ? nextLtp : leg.entryPrice,
+      };
+    });
+    setNetShift((prev) => prev + delta);
+    applyUpdatedLegs(nextLegs);
+  };
+
+  const handleAdjustWidth = (direction: -1 | 1) => {
+    if (distinctSortedStrikes.length < 2) return;
+    const minS = distinctSortedStrikes[0];
+    const maxS = distinctSortedStrikes[distinctSortedStrikes.length - 1];
+    if (direction < 0 && maxS - minS <= strikeStep) return;
+
+    const mid = (minS + maxS) / 2;
+    const nextLegs = legs.map((leg) => {
+      if (!leg.enabled) return leg;
+      let targetStrike = leg.strike;
+      if (leg.strike < mid) {
+        targetStrike = leg.strike - direction * strikeStep;
+      } else if (leg.strike > mid) {
+        targetStrike = leg.strike + direction * strikeStep;
+      }
+      const nextStrike = findClosestChainStrike(targetStrike);
+      const nextLtp = getCurrentLtp(nextStrike, leg.type);
+      return {
+        ...leg,
+        strike: nextStrike,
+        entryPrice: nextLtp > 0 ? nextLtp : leg.entryPrice,
+      };
+    });
+    applyUpdatedLegs(nextLegs);
+  };
+
+  const handleAdjustHedge = (direction: -1 | 1) => {
+    if (activeLegs.length === 0) return;
+    const sells = activeLegs.filter((l) => l.side === 'SELL');
+    const buys = activeLegs.filter((l) => l.side === 'BUY');
+
+    // If user has only SELL legs and clicks '+', automatically add a protective BUY hedge wing
+    if (sells.length > 0 && buys.length === 0 && direction > 0 && onLoadStrategy) {
+      const targetSell = sells[0];
+      const wingStrike = findClosestChainStrike(
+        targetSell.type === 'CE'
+          ? targetSell.strike + strikeStep * 2
+          : targetSell.strike - strikeStep * 2
+      );
+      const wingLtp = getCurrentLtp(wingStrike, targetSell.type);
+      onLoadStrategy([
+        ...legs,
+        {
+          id: `hedge-${Date.now()}`,
+          symbol: targetSell.symbol,
+          side: 'BUY',
+          type: targetSell.type,
+          strike: wingStrike,
+          expiry: targetSell.expiry,
+          lots: targetSell.lots,
+          entryPrice: wingLtp > 0 ? wingLtp : Math.max(1, Number((targetSell.entryPrice * 0.35).toFixed(2))),
+          enabled: true,
+        },
+      ]);
+      return;
+    }
+
+    if (sells.length === 0 || buys.length === 0) return;
+    const nextLegs = legs.map((leg) => {
+      if (!leg.enabled || leg.side !== 'BUY') return leg;
+      const matchingSell = sells.find((s) => s.type === leg.type) || sells[0];
+      const outwardSign = leg.strike >= matchingSell.strike ? 1 : -1;
+      const nextDist = Math.abs(leg.strike - matchingSell.strike) + direction * strikeStep;
+      if (nextDist < strikeStep) return leg;
+      const nextStrike = findClosestChainStrike(matchingSell.strike + outwardSign * nextDist);
+      const nextLtp = getCurrentLtp(nextStrike, leg.type);
+      return {
+        ...leg,
+        strike: nextStrike,
+        entryPrice: nextLtp > 0 ? nextLtp : leg.entryPrice,
+      };
+    });
+    applyUpdatedLegs(nextLegs);
+  };
+
+  const handleMultiplierChange = (nextMult: number) => {
+    if (activeLegs.length === 0 || nextMult === multiplier) {
+      setMultiplier(nextMult);
+      return;
+    }
+    const ratio = nextMult / Math.max(1, multiplier);
+    const nextLegs = legs.map((leg) => {
+      if (!leg.enabled) return leg;
+      return { ...leg, lots: Math.max(1, Math.round(leg.lots * ratio)) };
+    });
+    setMultiplier(nextMult);
+    applyUpdatedLegs(nextLegs);
+  };
+
+  const handleSaveCurrentStrategy = (customName?: string) => {
+    if (legs.length === 0) return;
+    const nowTime = new Date().toLocaleTimeString('en-IN', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const entry: SavedStrategyItem = {
+      id: `saved-${Date.now()}`,
+      name: customName?.trim() || `${symbol} Strategy #${savedStrategies.length + 1}`,
+      symbol,
+      createdAt: `Today, ${nowTime}`,
+      legs: legs.map((l) => ({ ...l })),
+    };
+    setSavedStrategies((prev) => [entry, ...prev]);
+    setLibraryTab('SAVED');
+  };
+
+  const handleAddToDraftsClick = () => {
+    if (activeLegs.length === 0 || !onSaveDraft) return;
+    const name = `${symbol} Draft #${draftPortfolios.length + 1}`;
+    onSaveDraft(name, activeLegs);
+    setDraftFlash(true);
+    setLibraryTab('DRAFTS');
+    window.setTimeout(() => setDraftFlash(false), 1800);
+  };
+
+  const handleTradeAllClick = () => {
+    if (activeLegs.length === 0 || !onTradeAll) return;
+    const count = onTradeAll();
+    if (count > 0) {
+      setTradeFlash(count);
+      setLibraryTab('POSITIONS');
+      window.setTimeout(() => setTradeFlash(null), 2000);
+    }
+  };
+
+  const netPerUnitPrice = lotSize > 0 ? Math.abs(metrics.netPremium) / lotSize : 0;
 
   return (
     <section
@@ -491,315 +766,231 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
         </div>
       )}
 
-      {/* Header & Quick Presets */}
-      <div
-        className={`sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-3.5 py-2.5 ${
-          onChangeSymbol ? '' : 'rounded-t-lg'
-        }`}
-      >
-        <div className="flex items-baseline gap-2">
-          <h2 className="font-display text-xs font-bold text-slate-900 uppercase tracking-wide">
-            {symbol} Strategy
-          </h2>
-          <span className="text-[11px] text-slate-500">
-            1 Lot = {getLotSize(symbol)}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onAddCustomLeg}
-            className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Add Leg</span>
-          </button>
-
-          {onEditInChain && (
-            <button
-              type="button"
-              onClick={() => onEditInChain(selectedLeg)}
-              title="Open Option Chain to edit strategy legs and strikes"
-              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-100 whitespace-nowrap shrink-0"
-            >
-              <Pencil className="h-3 w-3" aria-hidden="true" />
-              <span>Edit</span>
-            </button>
-          )}
-
-          {PRESETS.map((preset) => (
-            <button
-              key={preset.key}
-              type="button"
-              onClick={() => onApplyPreset(preset.key)}
-              className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 whitespace-nowrap shrink-0"
-            >
-              {preset.label}
-            </button>
-          ))}
-          {legs.length > 0 && (
-            <button
-              type="button"
-              onClick={onClearLegs}
-              className="ml-1 rounded-md px-2 py-1 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 whitespace-nowrap shrink-0"
-            >
-              Clear All
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Summary Cards: Max Profit, Max Loss, Net Debit/Credit, POP, Breakevens */}
-      <div className="grid shrink-0 grid-cols-2 divide-x divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-5 sm:divide-y-0">
-        <div className="px-3.5 py-3">
-          <div className="text-[11px] font-medium text-slate-500">Max Profit</div>
-          <div className="mt-1 font-mono text-sm font-bold text-emerald-600">
-            {metrics.maxProfit === 'UNLIMITED'
-              ? 'Unlimited'
-              : formatSignedINR(metrics.maxProfit, 2)}
-          </div>
-        </div>
-
-        <div className="px-3.5 py-3">
-          <div className="text-[11px] font-medium text-slate-500">Max Loss</div>
-          <div className="mt-1 font-mono text-sm font-bold text-rose-600">
-            {metrics.maxLoss === 'UNLIMITED'
-              ? 'Unlimited'
-              : formatSignedINR(metrics.maxLoss, 2)}
-          </div>
-        </div>
-
-        <div className="px-3.5 py-3">
-          <div className="text-[11px] font-medium text-slate-500">
-            {isDebit ? 'Net Debit' : isCredit ? 'Net Credit' : 'Net Debit / Credit'}
-          </div>
-          <div
-            className={`mt-1 font-mono text-sm font-bold ${
-              isCredit
-                ? 'text-emerald-600'
-                : isDebit
-                ? 'text-amber-700'
-                : 'text-slate-800'
-            }`}
-          >
-            {formatINR(Math.abs(metrics.netPremium), 2)}
-            <span className="ml-1 font-sans text-[11px] font-normal text-slate-500">
-              {isDebit ? 'Dr' : isCredit ? 'Cr' : ''}
-            </span>
-          </div>
-        </div>
-
-        <div className="px-3.5 py-3">
-          <div className="text-[11px] font-medium text-slate-500">POP</div>
-          <div
-            className={`mt-1 font-mono text-sm font-bold ${
-              metrics.pop >= 50 ? 'text-emerald-600' : 'text-amber-700'
-            }`}
-          >
-            {legs.some((l) => l.enabled) ? `${metrics.pop.toFixed(1)}%` : '—'}
-          </div>
-        </div>
-
-        <div className="col-span-2 px-3.5 py-3 sm:col-span-1">
-          <div className="text-[11px] font-medium text-slate-500">Breakevens</div>
-          <div className="mt-1 font-mono text-xs font-semibold text-slate-900 leading-5">
-            {breakevenDisplay}
-          </div>
-        </div>
-      </div>
-
-      {/* Portfolio Greeks + Estimated Margin Row */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-1.5 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono">
-          <span className="text-slate-500">
-            Delta{' '}
-            <strong className="font-semibold text-slate-900">
-              {metrics.netDelta >= 0 ? '+' : ''}
-              {metrics.netDelta.toFixed(2)}
-            </strong>
-          </span>
-          <span className="text-slate-500">
-            Theta/day{' '}
-            <strong
-              className={`font-semibold ${
-                metrics.netTheta >= 0 ? 'text-emerald-600' : 'text-rose-600'
-              }`}
-            >
-              {formatSignedINR(metrics.netTheta)}
-            </strong>
-          </span>
-          <span className="text-slate-500">
-            Vega{' '}
-            <strong className="font-semibold text-slate-900">
-              {formatSignedINR(metrics.netVega)}
-            </strong>
-          </span>
-          <span className="text-slate-500">
-            Gamma{' '}
-            <strong className="font-semibold text-slate-900">
-              {metrics.netGamma.toFixed(3)}
-            </strong>
-          </span>
-        </div>
-
-        <div className="flex items-center gap-4 font-mono text-xs text-slate-500">
-          <span>
-            Est. Margin{' '}
-            <strong className="text-slate-800">
-              {formatINR(metrics.estimatedMargin)}
-            </strong>
-          </span>
-          <span>
-            R:R <strong className="text-slate-800">{metrics.riskRewardRatio}</strong>
-          </span>
-        </div>
-      </div>
-
-      {/* Active Legs List */}
+      {/* Scrollable Body below fixed Index Search Bar (Sensibull-style) */}
       <div className="min-h-0 flex-1 xl:overflow-y-auto overscroll-contain">
-      {legs.length === 0 ? (
-        <div className="flex flex-col items-center justify-center px-6 py-8 text-center">
-          <p className="text-sm font-semibold text-slate-800">
-            No option legs added yet
-          </p>
-          <p className="mt-1 max-w-sm text-xs text-slate-500">
-            Click <span className="font-semibold text-blue-600">+ Add Leg</span>, hover
-            over any strike in the Option Chain and click{' '}
-            <span className="font-semibold text-blue-600">B</span> or{' '}
-            <span className="font-semibold text-orange-600">S</span>, or pick a preset
-            strategy above.
-          </p>
-        </div>
-      ) : (
-        <div className="divide-y divide-slate-200/80">
-          {legs.map((leg) => {
-            const liveLtp = getCurrentLtp(leg.strike, leg.type);
-            const priceDiffers = liveLtp > 0 && Math.abs(liveLtp - leg.entryPrice) >= 0.1;
-            const strikeExistsInChain = chain.some((r) => r.strike === leg.strike);
-            const strikeOptions = strikeExistsInChain
-              ? chain.map((r) => r.strike)
-              : [leg.strike, ...chain.map((r) => r.strike)].sort((a, b) => a - b);
+        {/* Header & Quick Actions */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-3.5 py-2.5 ${
+            onChangeSymbol ? '' : 'rounded-t-lg'
+          }`}
+        >
+          <div className="flex items-baseline gap-2">
+            <h2 className="font-display text-xs font-bold uppercase tracking-wide text-slate-900">
+              {symbol} Strategy
+            </h2>
+            <span className="text-[11px] text-slate-500">1 Lot = {lotSize}</span>
+          </div>
 
-            const isSelected = selectedLegId === leg.id;
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onAddCustomLeg}
+              className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Leg</span>
+            </button>
 
-            return (
-              <div
-                key={leg.id}
-                onClick={() => onSelectLeg?.(leg.id)}
-                className={`flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 text-xs transition-opacity ${
-                  isSelected ? 'bg-blue-50/50' : ''
-                } ${leg.enabled ? 'opacity-100' : 'opacity-45'}`}
+            {legs.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearLegs}
+                className="rounded-md px-2 py-1 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 whitespace-nowrap shrink-0"
               >
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={leg.enabled}
-                    onChange={(e) =>
-                      onUpdateLeg(leg.id, { enabled: e.target.checked })
-                    }
-                    aria-label={`Enable ${leg.side} ${leg.strike} ${leg.type}`}
-                    className="h-3.5 w-3.5 rounded border-slate-300 accent-blue-600 cursor-pointer"
-                  />
+                Clear All
+              </button>
+            )}
+          </div>
+        </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateLeg(leg.id, {
-                        side: leg.side === 'BUY' ? 'SELL' : 'BUY',
-                      })
-                    }
-                    className={`w-11 rounded py-1 text-center font-bold transition-colors ${
-                      leg.side === 'BUY'
-                        ? 'border border-blue-200 bg-blue-50 text-blue-700'
-                        : 'border border-orange-200 bg-orange-50 text-orange-700'
-                    }`}
-                  >
-                    {leg.side}
-                  </button>
+        {/* Active Legs List (Sensibull compact layout) */}
+        {legs.length === 0 ? (
+          <div className="flex flex-col items-center justify-center border-b border-slate-100 px-6 py-6 text-center">
+            <p className="text-xs font-semibold text-slate-800">
+              No option legs added yet
+            </p>
+            <p className="mt-1 max-w-sm text-[11px] text-slate-500">
+              Click <span className="font-semibold text-blue-600">+ Add Leg</span> or pick
+              any strategy from <span className="font-semibold text-blue-600">Ready-made</span>{' '}
+              below.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 border-b border-slate-200">
+            <div className="hidden items-center justify-between bg-slate-50/70 px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400 sm:flex">
+              <div className="flex items-center gap-3">
+                <span className="w-4" />
+                <span className="w-9">B/S</span>
+                <span className="w-16">Expiry</span>
+                <span className="w-20">Strike</span>
+                <span className="w-11">Type</span>
+                <span className="w-20">Lots</span>
+              </div>
+              <div className="pr-12">Price</div>
+            </div>
 
-                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-                    {leg.symbol}
-                  </span>
+            {legs.map((leg) => {
+              const liveLtp = getCurrentLtp(leg.strike, leg.type);
+              const priceDiffers = liveLtp > 0 && Math.abs(liveLtp - leg.entryPrice) >= 0.1;
+              const strikeExistsInChain = chain.some((r) => r.strike === leg.strike);
+              const strikeOptions = strikeExistsInChain
+                ? chain.map((r) => r.strike)
+                : [leg.strike, ...chain.map((r) => r.strike)].sort((a, b) => a - b);
+              const isSelected = selectedLegId === leg.id;
 
-                  <select
-                    aria-label="Leg expiry"
-                    value={leg.expiry}
-                    onChange={(e) =>
-                      onUpdateLeg(leg.id, { expiry: e.target.value })
-                    }
-                    className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] font-medium text-slate-800 focus:border-blue-500 focus:outline-none"
-                  >
-                    {expiries.map((exp) => (
-                      <option key={exp.id} value={exp.id}>
-                        {exp.shortLabel}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    aria-label="Strike price"
-                    value={leg.strike}
-                    onChange={(e) => {
-                      const nextStrike = Number(e.target.value);
-                      const nextLtp = getCurrentLtp(nextStrike, leg.type);
-                      onUpdateLeg(leg.id, {
-                        strike: nextStrike,
-                        entryPrice: nextLtp > 0 ? nextLtp : leg.entryPrice,
-                      });
-                    }}
-                    className="rounded border border-slate-300 bg-white px-2 py-1 font-mono font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
-                  >
-                    {strikeOptions.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextType = leg.type === 'CE' ? 'PE' : 'CE';
-                      const nextLtp = getCurrentLtp(leg.strike, nextType);
-                      onUpdateLeg(leg.id, {
-                        type: nextType,
-                        entryPrice: nextLtp > 0 ? nextLtp : leg.entryPrice,
-                      });
-                    }}
-                    className="rounded border border-slate-300 bg-slate-50 px-2 py-1 font-mono font-semibold text-slate-800 hover:bg-slate-100"
-                  >
-                    {leg.type}
-                  </button>
-
-                  <div className="flex items-center rounded border border-slate-300 bg-white">
-                    <button
-                      type="button"
-                      aria-label="Decrease lots"
-                      onClick={() =>
-                        onUpdateLeg(leg.id, { lots: Math.max(1, leg.lots - 1) })
+              return (
+                <div
+                  key={leg.id}
+                  onClick={() => onSelectLeg?.(leg.id)}
+                  className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs transition-opacity ${
+                    isSelected ? 'bg-blue-50/45' : 'hover:bg-slate-50/50'
+                  } ${leg.enabled ? 'opacity-100' : 'opacity-45'}`}
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={leg.enabled}
+                      onChange={(e) =>
+                        onUpdateLeg(leg.id, { enabled: e.target.checked })
                       }
-                      className="px-1.5 py-1 text-slate-500 hover:text-slate-900"
-                    >
-                      <Minus className="h-3 w-3" />
-                    </button>
-                    <span className="min-w-[66px] px-1 text-center font-mono text-slate-800">
-                      {leg.lots}L ({leg.lots * getLotSize(leg.symbol)})
-                    </span>
+                      aria-label={`Enable ${leg.side} ${leg.strike} ${leg.type}`}
+                      className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 accent-blue-600"
+                    />
+
                     <button
                       type="button"
-                      aria-label="Increase lots"
-                      onClick={() => onUpdateLeg(leg.id, { lots: leg.lots + 1 })}
-                      className="px-1.5 py-1 text-slate-500 hover:text-slate-900"
+                      onClick={() =>
+                        onUpdateLeg(leg.id, {
+                          side: leg.side === 'BUY' ? 'SELL' : 'BUY',
+                        })
+                      }
+                      className={`w-7 rounded py-0.5 text-center text-[11px] font-bold transition-colors ${
+                        leg.side === 'BUY'
+                          ? 'border border-blue-200 bg-blue-50 text-blue-700'
+                          : 'border border-orange-200 bg-orange-50 text-orange-700'
+                      }`}
+                      title={leg.side}
                     >
-                      <Plus className="h-3 w-3" />
+                      {leg.side === 'BUY' ? 'B' : 'S'}
                     </button>
-                  </div>
-                </div>
 
-                <div className="flex items-center gap-2">
+                    <select
+                      aria-label="Leg expiry"
+                      value={leg.expiry}
+                      onChange={(e) =>
+                        onUpdateLeg(leg.id, { expiry: e.target.value })
+                      }
+                      className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-[11px] font-medium text-slate-800 focus:border-blue-500 focus:outline-none"
+                    >
+                      {expiries.map((exp) => (
+                        <option key={exp.id} value={exp.id}>
+                          {exp.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="inline-flex items-center rounded border border-slate-300 bg-white">
+                      <button
+                        type="button"
+                        aria-label={`Decrease strike for ${leg.strike}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const nextStrike = findClosestChainStrike(
+                            leg.strike - strikeStep
+                          );
+                          const nextLtp = getCurrentLtp(nextStrike, leg.type);
+                          onUpdateLeg(leg.id, {
+                            strike: nextStrike,
+                            entryPrice: nextLtp > 0 ? nextLtp : leg.entryPrice,
+                          });
+                        }}
+                        className="px-1 py-1 text-slate-400 hover:bg-slate-50 hover:text-slate-900"
+                      >
+                        <Minus className="h-2.5 w-2.5" />
+                      </button>
+                      <select
+                        aria-label="Strike price"
+                        value={leg.strike}
+                        onChange={(e) => {
+                          const nextStrike = Number(e.target.value);
+                          const nextLtp = getCurrentLtp(nextStrike, leg.type);
+                          onUpdateLeg(leg.id, {
+                            strike: nextStrike,
+                            entryPrice: nextLtp > 0 ? nextLtp : leg.entryPrice,
+                          });
+                        }}
+                        className="appearance-none bg-transparent px-1 py-0.5 text-center font-mono text-[11px] font-semibold text-slate-900 focus:outline-none"
+                      >
+                        {strikeOptions.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        aria-label={`Increase strike for ${leg.strike}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const nextStrike = findClosestChainStrike(
+                            leg.strike + strikeStep
+                          );
+                          const nextLtp = getCurrentLtp(nextStrike, leg.type);
+                          onUpdateLeg(leg.id, {
+                            strike: nextStrike,
+                            entryPrice: nextLtp > 0 ? nextLtp : leg.entryPrice,
+                          });
+                        }}
+                        className="px-1 py-1 text-slate-400 hover:bg-slate-50 hover:text-slate-900"
+                      >
+                        <Plus className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextType = leg.type === 'CE' ? 'PE' : 'CE';
+                        const nextLtp = getCurrentLtp(leg.strike, nextType);
+                        onUpdateLeg(leg.id, {
+                          type: nextType,
+                          entryPrice: nextLtp > 0 ? nextLtp : leg.entryPrice,
+                        });
+                      }}
+                      className="rounded border border-slate-300 bg-slate-50 px-1.5 py-1 font-mono text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
+                    >
+                      {leg.type}
+                    </button>
+
+                    <div className="flex items-center rounded border border-slate-300 bg-white">
+                      <button
+                        type="button"
+                        aria-label="Decrease lots"
+                        onClick={() =>
+                          onUpdateLeg(leg.id, { lots: Math.max(1, leg.lots - 1) })
+                        }
+                        className="px-1 py-1 text-slate-500 hover:text-slate-900"
+                      >
+                        <Minus className="h-2.5 w-2.5" />
+                      </button>
+                      <span
+                        title={`${leg.lots * getLotSize(leg.symbol)} Qty`}
+                        className="min-w-[26px] text-center font-mono text-[11px] font-semibold text-slate-800"
+                      >
+                        {leg.lots}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase lots"
+                        onClick={() => onUpdateLeg(leg.id, { lots: leg.lots + 1 })}
+                        className="px-1 py-1 text-slate-500 hover:text-slate-900"
+                      >
+                        <Plus className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-slate-500">Entry</span>
                     <input
                       type="number"
                       step="0.05"
@@ -812,7 +1003,7 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
                           onUpdateLeg(leg.id, { entryPrice: val });
                         }
                       }}
-                      className="w-20 rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono text-slate-900 focus:border-blue-500 focus:outline-none"
+                      className="w-[68px] rounded border border-slate-300 bg-slate-50/60 px-1.5 py-1 text-right font-mono text-[11px] font-medium text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
                     />
                     {priceDiffers && (
                       <button
@@ -826,41 +1017,410 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
                         <RotateCcw className="h-3 w-3" />
                       </button>
                     )}
-                  </div>
 
-                  {onEditInChain && (
+                    {onEditInChain && (
+                      <button
+                        type="button"
+                        title={`Edit ${leg.strike} ${leg.type} in Option Chain`}
+                        aria-label={`Edit ${leg.strike} ${leg.type} in Option Chain`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectLeg?.(leg.id);
+                          onEditInChain(leg);
+                        }}
+                        className="rounded p-1 text-slate-400 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      title={`Edit ${leg.strike} ${leg.type} in Option Chain`}
-                      aria-label={`Edit ${leg.strike} ${leg.type} in Option Chain`}
+                      aria-label={`Remove ${leg.strike} ${leg.type} leg`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onSelectLeg?.(leg.id);
-                        onEditInChain(leg);
+                        onRemoveLeg(leg.id);
                       }}
-                      className="rounded p-1 text-slate-400 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                      className="rounded p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
                     >
-                      <Pencil className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
-                  )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
+        {/* Shift / Width / Hedge Adjustment Bar (Sensibull-style) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2 text-xs">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-medium text-slate-600">Shift</span>
+            <div className="inline-flex items-center rounded border border-slate-300 bg-white">
+              <button
+                type="button"
+                disabled={activeLegs.length === 0}
+                aria-label="Shift all strikes down"
+                onClick={() => handleShiftAll(-1)}
+                className="px-1.5 py-0.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+              >
+                <Minus className="h-3 w-3" />
+              </button>
+              <span className="min-w-[34px] border-x border-slate-200 px-1.5 py-0.5 text-center font-mono text-[11px] font-semibold tabular-nums text-slate-700">
+                {netShift === 0 ? '—' : netShift > 0 ? `+${netShift}` : netShift}
+              </span>
+              <button
+                type="button"
+                disabled={activeLegs.length === 0}
+                aria-label="Shift all strikes up"
+                onClick={() => handleShiftAll(1)}
+                className="px-1.5 py-0.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-medium text-slate-600">Width</span>
+            <div className="inline-flex items-center rounded border border-slate-300 bg-white">
+              <button
+                type="button"
+                disabled={currentWidth === null || currentWidth <= strikeStep}
+                aria-label="Narrow spread width"
+                onClick={() => handleAdjustWidth(-1)}
+                className="px-1.5 py-0.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+              >
+                <Minus className="h-3 w-3" />
+              </button>
+              <span className="min-w-[38px] border-x border-slate-200 px-1.5 py-0.5 text-center font-mono text-[11px] font-semibold tabular-nums text-slate-700">
+                {currentWidth === null ? '—' : currentWidth}
+              </span>
+              <button
+                type="button"
+                disabled={currentWidth === null}
+                aria-label="Widen spread width"
+                onClick={() => handleAdjustWidth(1)}
+                className="px-1.5 py-0.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-medium text-slate-600">Hedge</span>
+            <div className="inline-flex items-center rounded border border-slate-300 bg-white">
+              <button
+                type="button"
+                disabled={currentHedgeDistance === null || currentHedgeDistance <= strikeStep}
+                aria-label="Move hedge closer"
+                onClick={() => handleAdjustHedge(-1)}
+                className="px-1.5 py-0.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+              >
+                <Minus className="h-3 w-3" />
+              </button>
+              <span className="min-w-[38px] border-x border-slate-200 px-1.5 py-0.5 text-center font-mono text-[11px] font-semibold tabular-nums text-slate-700">
+                {currentHedgeDistance === null ? '—' : currentHedgeDistance}
+              </span>
+              <button
+                type="button"
+                disabled={activeLegs.length === 0}
+                aria-label="Move hedge wider or add protective wing"
+                onClick={() => handleAdjustHedge(1)}
+                className="px-1.5 py-0.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Multiplier + Price / Premium + Add/Edit | Add to Drafts | Trade All */}
+        <div className="space-y-3 border-b border-slate-200 bg-white px-3.5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="strategy-multiplier"
+                className="text-[11px] font-medium text-slate-600"
+              >
+                Multiplier
+              </label>
+              <select
+                id="strategy-multiplier"
+                value={multiplier}
+                onChange={(e) => handleMultiplierChange(Number(e.target.value))}
+                className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs font-semibold text-slate-800 focus:border-blue-500 focus:outline-none"
+              >
+                {[1, 2, 3, 4, 5, 10].map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              <span className="text-slate-500">
+                Price{' '}
+                <strong className="font-mono font-bold tabular-nums text-slate-900">
+                  {isDebit ? 'Pay ' : isCredit ? 'Receive ' : ''}
+                  {netPerUnitPrice.toFixed(1)}
+                </strong>
+              </span>
+              <span className="text-slate-500">
+                Premium{' '}
+                <strong
+                  className={`font-mono font-bold tabular-nums ${
+                    isCredit
+                      ? 'text-emerald-600'
+                      : isDebit
+                      ? 'text-slate-900'
+                      : 'text-slate-700'
+                  }`}
+                >
+                  {isDebit ? 'Pay ' : isCredit ? 'Receive ' : ''}
+                  {formatINR(Math.abs(metrics.netPremium), 0)}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => (onEditInChain ? onEditInChain(selectedLeg) : onAddCustomLeg())}
+              className="flex-1 rounded-md border border-blue-500 bg-white px-3 py-1.5 text-xs font-semibold text-blue-600 transition-colors hover:bg-blue-50 whitespace-nowrap"
+            >
+              Add/Edit
+            </button>
+
+            <button
+              type="button"
+              disabled={activeLegs.length === 0}
+              onClick={handleAddToDraftsClick}
+              className={`inline-flex flex-1 items-center justify-center gap-1 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap ${
+                draftFlash
+                  ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                  : 'border-blue-500 bg-white text-blue-600 hover:bg-blue-50'
+              }`}
+            >
+              {draftFlash ? (
+                <>
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Added</span>
+                </>
+              ) : (
+                <span>Add to Drafts</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={activeLegs.length === 0}
+              onClick={handleTradeAllClick}
+              className={`inline-flex flex-1 items-center justify-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap ${
+                tradeFlash !== null
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : 'bg-blue-600 hover:bg-blue-700'
+              }`}
+            >
+              {tradeFlash !== null ? (
+                <>
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Traded ({tradeFlash})</span>
+                </>
+              ) : (
+                <span>Trade All</span>
+              )}
+            </button>
+
+            <div ref={moreMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                aria-label="More strategy actions"
+                onClick={() => setMoreMenuOpen((prev) => !prev)}
+                className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+
+              {moreMenuOpen && (
+                <div className="absolute right-0 top-9 z-40 w-44 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 text-xs shadow-lg">
                   <button
                     type="button"
-                    aria-label={`Remove ${leg.strike} ${leg.type} leg`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveLeg(leg.id);
+                    disabled={legs.length === 0}
+                    onClick={() => {
+                      handleSaveCurrentStrategy();
+                      setMoreMenuOpen(false);
                     }}
-                    className="rounded p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                  >
+                    <Bookmark className="h-3.5 w-3.5 text-blue-600" />
+                    <span>Save Strategy</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAddCustomLeg();
+                      setMoreMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
+                  >
+                    <Plus className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Add Manual Leg</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={legs.length === 0}
+                    onClick={() => {
+                      onClearLegs();
+                      setMoreMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 border-t border-slate-100 px-3 py-2 text-left text-rose-600 hover:bg-rose-50 disabled:opacity-45"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
+                    <span>Clear All Legs</span>
                   </button>
                 </div>
-              </div>
-            );
-          })}
+              )}
+            </div>
+          </div>
         </div>
-      )}
+
+        {/* Summary Cards & Greeks Strip */}
+        <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 border-b border-slate-200 bg-slate-50/40 sm:grid-cols-5 sm:divide-y-0">
+          <div className="px-3 py-2.5">
+            <div className="text-[10px] font-medium text-slate-500">Max Profit</div>
+            <div className="mt-0.5 font-mono text-xs font-bold text-emerald-600">
+              {metrics.maxProfit === 'UNLIMITED'
+                ? 'Unlimited'
+                : formatSignedINR(metrics.maxProfit, 0)}
+            </div>
+          </div>
+
+          <div className="px-3 py-2.5">
+            <div className="text-[10px] font-medium text-slate-500">Max Loss</div>
+            <div className="mt-0.5 font-mono text-xs font-bold text-rose-600">
+              {metrics.maxLoss === 'UNLIMITED'
+                ? 'Unlimited'
+                : formatSignedINR(metrics.maxLoss, 0)}
+            </div>
+          </div>
+
+          <div className="px-3 py-2.5">
+            <div className="text-[10px] font-medium text-slate-500">
+              {isDebit ? 'Net Debit' : isCredit ? 'Net Credit' : 'Net Debit / Credit'}
+            </div>
+            <div
+              className={`mt-0.5 font-mono text-xs font-bold ${
+                isCredit
+                  ? 'text-emerald-600'
+                  : isDebit
+                  ? 'text-amber-700'
+                  : 'text-slate-800'
+              }`}
+            >
+              {formatINR(Math.abs(metrics.netPremium), 0)}
+              <span className="ml-1 font-sans text-[10px] font-normal text-slate-500">
+                {isDebit ? 'Dr' : isCredit ? 'Cr' : ''}
+              </span>
+            </div>
+          </div>
+
+          <div className="px-3 py-2.5">
+            <div className="text-[10px] font-medium text-slate-500">POP</div>
+            <div
+              className={`mt-0.5 font-mono text-xs font-bold ${
+                metrics.pop >= 50 ? 'text-emerald-600' : 'text-amber-700'
+              }`}
+            >
+              {legs.some((l) => l.enabled) ? `${metrics.pop.toFixed(1)}%` : '—'}
+            </div>
+          </div>
+
+          <div className="col-span-2 px-3 py-2.5 sm:col-span-1">
+            <div className="text-[10px] font-medium text-slate-500">Breakevens</div>
+            <div className="mt-0.5 font-mono text-[11px] font-semibold leading-4 text-slate-900">
+              {breakevenDisplay}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 bg-slate-50 px-3.5 py-2 font-mono text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-slate-500">
+              Delta{' '}
+              <strong className="font-semibold text-slate-900">
+                {metrics.netDelta >= 0 ? '+' : ''}
+                {metrics.netDelta.toFixed(2)}
+              </strong>
+            </span>
+            <span className="text-slate-500">
+              Theta/d{' '}
+              <strong
+                className={`font-semibold ${
+                  metrics.netTheta >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                }`}
+              >
+                {formatSignedINR(metrics.netTheta)}
+              </strong>
+            </span>
+            <span className="text-slate-500">
+              Vega{' '}
+              <strong className="font-semibold text-slate-900">
+                {formatSignedINR(metrics.netVega)}
+              </strong>
+            </span>
+            <span className="text-slate-500">
+              Gamma{' '}
+              <strong className="font-semibold text-slate-900">
+                {metrics.netGamma.toFixed(3)}
+              </strong>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3 text-slate-500">
+            <span>
+              Margin{' '}
+              <strong className="text-slate-800">
+                {formatINR(metrics.estimatedMargin)}
+              </strong>
+            </span>
+            <span>
+              R:R <strong className="text-slate-800">{metrics.riskRewardRatio}</strong>
+            </span>
+          </div>
+        </div>
+
+        {/* Ready-made | Positions | Saved Strategies | Draft Portfolios Tabs */}
+        <StrategyLibraryTabs
+          activeTab={libraryTab}
+          onChangeTab={setLibraryTab}
+          symbol={symbol}
+          spot={spot}
+          chain={chain}
+          expiries={expiries}
+          selectedExpiryId={selectedExpiryId || expiries[0]?.id || ''}
+          currentLegs={legs}
+          orders={orders}
+          savedStrategies={savedStrategies}
+          drafts={draftPortfolios}
+          onLoadStrategy={(nextLegs) => {
+            if (onLoadStrategy) {
+              onLoadStrategy(nextLegs);
+            } else if (nextLegs.length > 0) {
+              onApplyPreset('BULL_CALL_SPREAD');
+            }
+          }}
+          onSaveStrategy={handleSaveCurrentStrategy}
+          onDeleteSavedStrategy={(id) =>
+            setSavedStrategies((prev) => prev.filter((item) => item.id !== id))
+          }
+          onSaveDraft={(name, draftLegs) => onSaveDraft?.(name, draftLegs)}
+          onDeleteDraft={onDeleteDraft}
+          onLearnStrategies={onLearnStrategies}
+        />
       </div>
     </section>
   );
