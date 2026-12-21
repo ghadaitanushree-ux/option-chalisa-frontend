@@ -48,6 +48,14 @@ import {
   blackScholesFromMinutes,
 } from '../utils/blackScholes';
 import { formatNiftyPrice, formatSignedINR } from '../utils/formatters';
+import {
+  GreeksTablePanel,
+  PayoffGraphSubTab,
+  PayoffPrimaryTab,
+  PayoffTablePanel,
+  PnlMatrixPanel,
+  StrategyChartPanel,
+} from './PayoffAnalyticsTabs';
 
 interface PayoffChartProps {
   symbol?: string;
@@ -162,6 +170,8 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
   const [multiplyByLotSize, setMultiplyByLotSize] = useState<boolean>(false);
   const [multiplyByLots, setMultiplyByLots] = useState<boolean>(true);
   const [rangePercent, setRangePercent] = useState<number>(5);
+  const [primaryTab, setPrimaryTab] = useState<PayoffPrimaryTab>('PAYOFF_GRAPH');
+  const [payoffSubTab, setPayoffSubTab] = useState<PayoffGraphSubTab>('GRAPH');
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const [chartWidth, setChartWidth] = useState<number>(720);
@@ -966,7 +976,148 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
         </div>
       </div>
 
-      {/* Chart Viewport */}
+      {/* Primary Tabs: Payoff Graph | P&L Table | Greeks | Strategy Chart (Sensibull-style) */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 pt-2.5 pb-2">
+        <div
+          role="tablist"
+          aria-label="Payoff analytics views"
+          className="inline-flex flex-wrap items-center rounded-md border border-slate-200 bg-slate-50 p-0.5"
+        >
+          {(
+            [
+              ['PAYOFF_GRAPH', 'Payoff Graph'],
+              ['PNL_TABLE', 'P&L Table'],
+              ['GREEKS', 'Greeks'],
+              ['STRATEGY_CHART', 'Strategy Chart'],
+            ] as const
+          ).map(([key, label]) => {
+            const active = primaryTab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setPrimaryTab(key)}
+                className={`rounded px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Sub-tabs inside Payoff Graph: Payoff Graph | Payoff Table */}
+      {primaryTab === 'PAYOFF_GRAPH' && (
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4">
+          <div role="tablist" aria-label="Payoff display mode" className="flex items-center gap-5">
+            {(
+              [
+                ['GRAPH', 'Payoff Graph'],
+                ['TABLE', 'Payoff Table'],
+              ] as const
+            ).map(([key, label]) => {
+              const active = payoffSubTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setPayoffSubTab(key)}
+                  className={`relative py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    active ? 'text-blue-600' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {label}
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-0 bottom-0 h-0.5 rounded-t bg-blue-600"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Active View Viewport */}
+      {primaryTab === 'PNL_TABLE' ? (
+        <div className="shrink-0">
+          <PnlMatrixPanel
+            symbolLabel={symbolLabel}
+            activeLegs={activeLegs}
+            chain={chain}
+            expiries={expiries}
+            spot={spot}
+            effectiveTargetSpot={effectiveTargetSpot}
+            defaultDte={expiry.daysToExpiry}
+            ivShift={ivShift}
+            strikeIvDeltas={strikeIvDeltas}
+            minMs={minMs}
+            maxMs={maxMs}
+            clampedTargetMs={clampedTargetMs}
+            isAtExpiry={isAtExpiry}
+          />
+        </div>
+      ) : primaryTab === 'GREEKS' ? (
+        <div className="shrink-0">
+          <GreeksTablePanel
+            symbolLabel={symbolLabel}
+            activeLegs={activeLegs}
+            chain={chain}
+            expiries={expiries}
+            spot={spot}
+            effectiveTargetSpot={effectiveTargetSpot}
+            defaultDte={expiry.daysToExpiry}
+            ivShift={ivShift}
+            strikeIvDeltas={strikeIvDeltas}
+            minMs={minMs}
+            maxMs={maxMs}
+            clampedTargetMs={clampedTargetMs}
+            isAtExpiry={isAtExpiry}
+            multiplyByLotSize={multiplyByLotSize}
+            onToggleLotSize={() => setMultiplyByLotSize((prev) => !prev)}
+            multiplyByLots={multiplyByLots}
+            onToggleLots={() => setMultiplyByLots((prev) => !prev)}
+          />
+        </div>
+      ) : primaryTab === 'STRATEGY_CHART' ? (
+        <div className="shrink-0">
+          <StrategyChartPanel
+            symbolLabel={symbolLabel}
+            activeLegs={activeLegs}
+            chain={chain}
+            expiries={expiries}
+            spot={spot}
+            effectiveTargetSpot={effectiveTargetSpot}
+            defaultDte={expiry.daysToExpiry}
+            ivShift={ivShift}
+            strikeIvDeltas={strikeIvDeltas}
+            minMs={minMs}
+            maxMs={maxMs}
+            clampedTargetMs={clampedTargetMs}
+            isAtExpiry={isAtExpiry}
+          />
+        </div>
+      ) : payoffSubTab === 'TABLE' ? (
+        <div className="shrink-0">
+          <PayoffTablePanel
+            series={series}
+            spot={spot}
+            effectiveTargetSpot={effectiveTargetSpot}
+            breakevens={metrics.breakevens}
+            activeLegsCount={activeLegs.length}
+          />
+        </div>
+      ) : (
       <div
         ref={chartContainerRef}
         className="relative h-[370px] shrink-0 w-full px-2 pt-2 pb-2"
@@ -1237,6 +1388,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
           </ResponsiveContainer>
         )}
       </div>
+      )}
 
       {/* Interactive Date & Time + Target Spot + IV Shift Simulator */}
       <div className="grid shrink-0 grid-cols-1 divide-y divide-slate-200 border-t border-slate-200 bg-slate-50 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
