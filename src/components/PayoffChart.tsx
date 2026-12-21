@@ -1255,7 +1255,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
                     ? 'text-emerald-700'
                     : isAtNow
                     ? 'text-slate-700'
-                    : 'text-orange-600'
+                    : 'text-blue-600'
                 }`}
               >
                 {statusText}
@@ -1477,7 +1477,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
                 Implied Volatility Shift
               </label>
               <div className="flex items-center gap-2">
-                <span className="font-mono font-semibold text-orange-600">
+                <span className="font-mono font-semibold text-blue-600">
                   {ivShift > 0 ? `+${ivShift}%` : `${ivShift}%`}
                 </span>
                 {ivShift !== 0 && (

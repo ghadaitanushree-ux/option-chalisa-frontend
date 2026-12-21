@@ -44,29 +44,71 @@
   background: #475569;
 }
 
-/* Range input styling for Target Date & IV Shift sliders */
+/* Range input styling for Target Date, Target Spot & IV Shift sliders */
 input[type="range"].terminal-slider {
   -webkit-appearance: none;
   appearance: none;
   height: 4px;
   background: #cbd5e1;
-  border-radius: 2px;
+  border-radius: 9999px;
   outline: none;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+input[type="range"].terminal-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  background: #cbd5e1;
+  border-radius: 9999px;
 }
 
 input[type="range"].terminal-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
+  margin-top: -5.5px;
   border-radius: 50%;
-  background: #ea580c;
+  background: #2563eb;
   border: 2px solid #ffffff;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.4);
   cursor: pointer;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
 }
 
 input[type="range"].terminal-slider::-webkit-slider-thumb:hover {
+  background: #1d4ed8;
   transform: scale(1.15);
+}
+
+input[type="range"].terminal-slider::-moz-range-track {
+  height: 4px;
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+input[type="range"].terminal-slider::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #2563eb;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.4);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+input[type="range"].terminal-slider::-moz-range-thumb:hover {
+  background: #1d4ed8;
+  transform: scale(1.15);
+}
+
+input[type="range"].terminal-slider:disabled {
+  cursor: not-allowed;
+}
+
+input[type="range"].terminal-slider:disabled::-webkit-slider-thumb,
+input[type="range"].terminal-slider:disabled::-moz-range-thumb {
+  background: #93c5fd;
+  cursor: not-allowed;
 }
