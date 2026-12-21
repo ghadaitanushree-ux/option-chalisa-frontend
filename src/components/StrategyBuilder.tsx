@@ -1,5 +1,18 @@
-import React from 'react';
-import { Minus, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CandlestickChart,
+  ChevronDown,
+  Info,
+  Minus,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Settings,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { FnoInstrument } from '../data/fnoInstruments';
 import {
   ExpiryOption,
   OptionChainRow,
@@ -12,6 +25,17 @@ import { formatINR, formatSignedINR } from '../utils/formatters';
 
 interface StrategyBuilderProps {
   symbol: string;
+  instruments?: FnoInstrument[];
+  onChangeSymbol?: (symbol: string) => void;
+  prevClose?: number;
+  futPrice?: number;
+  pcr?: number;
+  maxPain?: number;
+  selectedExpiryId?: string;
+  onSelectExpiry?: (id: string) => void;
+  onOpenSpotChart?: () => void;
+  onOpenSettings?: () => void;
+  backendInstrumentsSynced?: boolean;
   legs: StrategyLeg[];
   chain: OptionChainRow[];
   expiries: ExpiryOption[];
@@ -36,6 +60,17 @@ const PRESETS: { key: StrategyPresetKey; label: string }[] = [
 
 export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
   symbol,
+  instruments = [],
+  onChangeSymbol,
+  prevClose = 0,
+  futPrice = 0,
+  pcr = 1,
+  maxPain = 0,
+  selectedExpiryId,
+  onSelectExpiry,
+  onOpenSpotChart,
+  onOpenSettings,
+  backendInstrumentsSynced = false,
   legs,
   chain,
   expiries,
@@ -50,6 +85,90 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
   onRemoveLeg,
   onClearLegs,
 }) => {
+  const [symbolMenuOpen, setSymbolMenuOpen] = useState(false);
+  const [symbolQuery, setSymbolQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'ALL' | 'INDEX' | 'STOCK'>('ALL');
+  const [infoOpen, setInfoOpen] = useState(false);
+
+  const pickerContainerRef = useRef<HTMLDivElement | null>(null);
+  const infoContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!symbolMenuOpen && !infoOpen) return;
+    let timer: number | undefined;
+    if (symbolMenuOpen) {
+      timer = window.setTimeout(() => {
+        searchInputRef.current?.focus();
+      }, 10);
+    }
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        symbolMenuOpen &&
+        pickerContainerRef.current &&
+        !pickerContainerRef.current.contains(e.target as Node)
+      ) {
+        setSymbolMenuOpen(false);
+      }
+      if (
+        infoOpen &&
+        infoContainerRef.current &&
+        !infoContainerRef.current.contains(e.target as Node)
+      ) {
+        setInfoOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSymbolMenuOpen(false);
+        setInfoOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [symbolMenuOpen, infoOpen]);
+
+  const activeInstrument = useMemo(
+    () => instruments.find((i) => i.symbol === symbol),
+    [instruments, symbol]
+  );
+
+  const filteredInstruments = useMemo(() => {
+    const q = symbolQuery.trim().toLowerCase();
+    return instruments.filter((inst) => {
+      if (categoryFilter !== 'ALL' && inst.category !== categoryFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        inst.symbol.toLowerCase().includes(q) ||
+        inst.name.toLowerCase().includes(q)
+      );
+    });
+  }, [instruments, categoryFilter, symbolQuery]);
+
+  const indicesCount = useMemo(
+    () => instruments.filter((i) => i.category === 'INDEX').length,
+    [instruments]
+  );
+  const stocksCount = instruments.length - indicesCount;
+  const effectivePrevClose = prevClose > 0 ? prevClose : activeInstrument?.prevClose ?? spot;
+  const spotChgPct =
+    effectivePrevClose > 0 ? ((spot - effectivePrevClose) / effectivePrevClose) * 100 : 0;
+  const isPositiveSpot = spotChgPct >= 0;
+  const safePcr = Number.isFinite(pcr) ? pcr : 1;
+
+  const handleSelectInstrument = (sym: string) => {
+    onChangeSymbol?.(sym);
+    setSymbolMenuOpen(false);
+    setSymbolQuery('');
+  };
+
   const selectedLeg =
     (selectedLegId ? legs.find((l) => l.id === selectedLegId) : undefined) ||
     legs.find((l) => l.enabled) ||
@@ -83,14 +202,307 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
       aria-label="Strategy Builder"
       className="flex flex-col rounded-lg border border-slate-200 bg-white shadow-xs xl:h-full xl:min-h-0"
     >
+      {/* Sensibull-style Index Search Bar */}
+      {onChangeSymbol && (
+        <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-slate-200 bg-white px-3.5 py-2.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <div ref={pickerContainerRef} className="relative min-w-0">
+              <button
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={symbolMenuOpen}
+                aria-label="Search NSE F&O Index or Stock"
+                onClick={() => setSymbolMenuOpen((prev) => !prev)}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs transition-colors hover:border-blue-400 hover:bg-white focus:border-blue-500 focus:outline-none"
+              >
+                <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                <span className="font-bold text-slate-900 whitespace-nowrap">
+                  {symbol}
+                </span>
+                <span className="font-mono font-semibold text-slate-800 whitespace-nowrap">
+                  {spot.toLocaleString('en-IN', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </span>
+                <span
+                  className={`font-mono text-[11px] font-semibold whitespace-nowrap ${
+                    isPositiveSpot ? 'text-emerald-600' : 'text-rose-600'
+                  }`}
+                >
+                  {isPositiveSpot ? '+' : ''}
+                  {spotChgPct.toFixed(2)}%
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform ${
+                    symbolMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {symbolMenuOpen && (
+                <div
+                  role="dialog"
+                  aria-label="NSE F&O Symbol Selector"
+                  className="absolute left-0 top-10 z-50 w-80 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl sm:w-[360px]"
+                >
+                  <div className="space-y-2 border-b border-slate-100 p-2.5">
+                    <div className="flex items-center gap-2 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 focus-within:border-blue-500 focus-within:bg-white">
+                      <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={symbolQuery}
+                        onChange={(e) => setSymbolQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && filteredInstruments.length > 0) {
+                            e.preventDefault();
+                            handleSelectInstrument(filteredInstruments[0].symbol);
+                          }
+                        }}
+                        placeholder="Search NIFTY, BANKNIFTY, RELIANCE..."
+                        className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                      />
+                      {symbolQuery && (
+                        <button
+                          type="button"
+                          aria-label="Clear symbol search"
+                          onClick={() => setSymbolQuery('')}
+                          className="text-slate-400 hover:text-slate-700"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 text-[11px]">
+                      {(
+                        [
+                          ['ALL', `All (${instruments.length})`],
+                          ['INDEX', `Indices (${indicesCount})`],
+                          ['STOCK', `F&O (${stocksCount})`],
+                        ] as const
+                      ).map(([catKey, label]) => (
+                        <button
+                          key={catKey}
+                          type="button"
+                          onClick={() => setCategoryFilter(catKey)}
+                          className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                            categoryFilter === catKey
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div
+                    role="listbox"
+                    className="max-h-72 divide-y divide-slate-100 overflow-y-auto"
+                  >
+                    {filteredInstruments.length === 0 ? (
+                      <div className="px-4 py-6 text-center text-xs text-slate-500">
+                        No F&amp;O symbol matches &ldquo;{symbolQuery}&rdquo;
+                      </div>
+                    ) : (
+                      filteredInstruments.map((inst) => {
+                        const active = inst.symbol === symbol;
+                        const instChg =
+                          inst.prevClose > 0
+                            ? ((inst.spot - inst.prevClose) / inst.prevClose) * 100
+                            : 0;
+                        return (
+                          <button
+                            key={inst.symbol}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onClick={() => handleSelectInstrument(inst.symbol)}
+                            className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
+                              active ? 'bg-blue-50/90' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-bold text-slate-900">
+                                  {inst.symbol}
+                                </span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
+                                    inst.category === 'INDEX'
+                                      ? 'bg-blue-100 text-blue-700'
+                                      : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                >
+                                  {inst.category === 'INDEX' ? 'IDX' : 'F&O'}
+                                </span>
+                              </div>
+                              <div className="truncate text-[11px] text-slate-500">
+                                {inst.name}
+                              </div>
+                            </div>
+
+                            <div className="shrink-0 text-right font-mono">
+                              <div className="text-xs font-semibold text-slate-900">
+                                {inst.spot.toLocaleString('en-IN', {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}
+                              </div>
+                              <div className="flex items-center justify-end gap-1.5 text-[10px]">
+                                <span className="text-slate-500">
+                                  Lot {inst.lotSize}
+                                </span>
+                                <span
+                                  className={
+                                    instChg >= 0
+                                      ? 'font-semibold text-emerald-600'
+                                      : 'font-semibold text-rose-600'
+                                  }
+                                >
+                                  {instChg >= 0 ? '+' : ''}
+                                  {instChg.toFixed(2)}%
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
+                    <span>{filteredInstruments.length} NSE F&amp;O symbols</span>
+                    {backendInstrumentsSynced && (
+                      <span className="font-semibold text-emerald-700">Synced</span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {onOpenSpotChart && (
+              <button
+                type="button"
+                onClick={onOpenSpotChart}
+                title={`Open ${symbol} Live Chart`}
+                aria-label={`Open ${symbol} Live Chart`}
+                className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:border-blue-400 hover:text-blue-600 shrink-0"
+              >
+                <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            <div ref={infoContainerRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setInfoOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100 whitespace-nowrap"
+              >
+                <Info className="h-3 w-3 text-blue-600" aria-hidden="true" />
+                <span>Info</span>
+              </button>
+
+              {infoOpen && (
+                <div className="absolute left-0 top-9 z-40 w-64 rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-xl">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                    <span className="font-semibold text-slate-900">
+                      {symbol} Specs
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setInfoOpen(false)}
+                      className="text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <dl className="mt-2 space-y-1 font-mono">
+                    <div className="flex justify-between">
+                      <dt className="font-sans text-slate-500">Lot Size</dt>
+                      <dd className="font-semibold text-slate-900">
+                        {getLotSize(symbol)} Qty
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="font-sans text-slate-500">Strike Step</dt>
+                      <dd className="font-semibold text-slate-900">
+                        {activeInstrument?.strikeStep ?? 50} pts
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="font-sans text-slate-500">PCR</dt>
+                      <dd className="font-semibold text-slate-900">{safePcr.toFixed(2)}</dd>
+                    </div>
+                    <div className="flex justify-between">
+                      <dt className="font-sans text-slate-500">Max Pain</dt>
+                      <dd className="font-semibold text-slate-900">
+                        {maxPain.toLocaleString('en-IN')}
+                      </dd>
+                    </div>
+                    {futPrice > 0 && (
+                      <div className="flex justify-between">
+                        <dt className="font-sans text-slate-500">Fut Price</dt>
+                        <dd className="font-semibold text-slate-900">
+                          {futPrice.toLocaleString('en-IN', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onSelectExpiry && selectedExpiryId && (
+              <select
+                aria-label="Select Expiry"
+                value={selectedExpiryId}
+                onChange={(e) => onSelectExpiry(e.target.value)}
+                className="rounded-md border border-slate-300 bg-white px-2 py-1.5 font-mono text-[11px] font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
+              >
+                {expiries.map((exp) => (
+                  <option key={exp.id} value={exp.id}>
+                    {exp.shortLabel} ({exp.daysToExpiry}d)
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title="Feed & Upstox Settings"
+                aria-label="Feed & Upstox Settings"
+                className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 shrink-0"
+              >
+                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Header & Quick Presets */}
-      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-t-lg border-b border-slate-200 bg-white px-4 py-3">
-        <div className="flex items-baseline gap-2.5">
-          <h2 className="font-display text-sm font-bold text-slate-900">
-            Strategy Builder
+      <div
+        className={`sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-3.5 py-2.5 ${
+          onChangeSymbol ? '' : 'rounded-t-lg'
+        }`}
+      >
+        <div className="flex items-baseline gap-2">
+          <h2 className="font-display text-xs font-bold text-slate-900 uppercase tracking-wide">
+            {symbol} Strategy
           </h2>
-          <span className="text-xs text-slate-500">
-            1 Lot = {getLotSize(symbol)} Qty
+          <span className="text-[11px] text-slate-500">
+            1 Lot = {getLotSize(symbol)}
           </span>
         </div>
 

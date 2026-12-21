@@ -121,7 +121,7 @@ interface TimeSlotOption {
   ms: number;
 }
 
-const CHART_MARGIN_TOP = 46;
+const CHART_MARGIN_TOP = 52;
 const CHART_MARGIN_RIGHT = 24;
 const CHART_MARGIN_LEFT = 10;
 const Y_AXIS_WIDTH = 62;
@@ -873,33 +873,37 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
                     Math.min(vx - boxW / 2, plotRight - boxW - 4)
                   );
 
-                  // Place badge below top BE tiers so it never obscures BE prices
-                  const hasCloseBe = breakevenLayouts.some((b) => {
-                    const bPx =
-                      plotLeft +
-                      ((b.be - spotDomain[0]) /
-                        Math.max(spotDomain[1] - spotDomain[0], 1)) *
-                        (plotRight - plotLeft);
-                    return Math.abs(bPx - vx) < 105 && b.tier >= 1;
-                  });
-                  const badgeY = vy + (hasCloseBe ? 44 : 24);
-
+                  // Place Spot/Target pill cleanly inside top edge so it never overlaps BE tags above vy
                   const spotTagText = isTargetSpotModified
                     ? `Target ${formatNiftyPrice(effectiveTargetSpot, 0)}`
                     : `Spot ${formatNiftyPrice(effectiveTargetSpot, 0)}`;
-                  const spotTagX = Math.max(
-                    plotLeft + 42,
-                    Math.min(vx, plotRight - 42)
+                  const spotPillW = Math.max(82, spotTagText.length * 6.3 + 12);
+                  const spotPillH = 18;
+                  const spotPillX = Math.max(
+                    plotLeft + 2,
+                    Math.min(vx - spotPillW / 2, plotRight - spotPillW - 2)
                   );
+                  const spotPillY = vy + 4;
+                  const badgeY = spotPillY + spotPillH + 10;
 
                   return (
                     <g style={{ pointerEvents: 'none' }}>
+                      <rect
+                        x={spotPillX}
+                        y={spotPillY}
+                        width={spotPillW}
+                        height={spotPillH}
+                        rx={3}
+                        fill="rgba(255,255,255,0.96)"
+                        stroke={isTargetSpotModified ? '#2563EB' : '#EA580C'}
+                        strokeWidth={1}
+                      />
                       <text
-                        x={spotTagX}
-                        y={Math.max(12, vy - 16)}
+                        x={spotPillX + spotPillW / 2}
+                        y={spotPillY + 12.5}
                         textAnchor="middle"
                         fill={isTargetSpotModified ? '#2563EB' : '#EA580C'}
-                        fontSize={11}
+                        fontSize={10.5}
                         fontWeight={700}
                         fontFamily="JetBrains Mono, monospace"
                       >

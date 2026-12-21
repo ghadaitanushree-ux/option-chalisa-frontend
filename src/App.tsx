@@ -3040,7 +3040,7 @@ export default function App() {
         onLogout={handleLogoutAll}
       />
 
-      {activeTab !== 'HOME' && (
+      {activeTab !== 'HOME' && !isSplitScrollStrategyBuilder && (
         <MarketStrip
           symbol={symbol}
           instruments={fnoInstruments}
@@ -3076,11 +3076,11 @@ export default function App() {
       )}
 
       <main
-        className={`mx-auto w-full max-w-[1600px] flex-1 px-4 sm:px-6 ${
+        className={
           isSplitScrollStrategyBuilder
-            ? 'flex flex-col py-2.5 xl:min-h-0 xl:overflow-hidden'
-            : 'py-3.5'
-        }`}
+            ? 'flex w-full flex-1 flex-col bg-[#F4F6F9] px-3 py-2.5 sm:px-4 xl:min-h-0 xl:overflow-hidden'
+            : 'mx-auto w-full max-w-[1600px] flex-1 px-4 py-3.5 sm:px-6'
+        }
       >
         <ErrorBoundary
           title="OPTION CHALISA View Error"
@@ -3285,45 +3285,58 @@ export default function App() {
                 : 'space-y-4'
             }
           >
-            {/* Compact Sub-Tool Strip inside Trade Tab */}
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0F1623] px-3 py-1.5">
-              {(
-                [
-                  ['STRATEGY_BUILDER', 'Strategy Builder'],
-                  ['STRATEGY_WIZARD', 'Strategy Wizard'],
-                  ['EXPIRY_TRADES', 'Expiry Trades'],
-                  ['EASY_OPTIONS', 'Easy Options'],
-                  ['DRAFT_PORTFOLIOS', 'Draft Portfolios'],
-                  ['MINDFUL_TRADING', 'Mindful Trading'],
-                  ['LEARN_STRATEGIES', 'Learn Strategies'],
-                  ['LEARN_TRADING', 'Learn Trading'],
-                  ['VERIFIED_PNL', 'Verified P&L'],
-                ] as const
-              ).map(([toolKey, label]) => {
-                const active = tradeSubTool === toolKey;
-                return (
-                  <button
-                    key={toolKey}
-                    type="button"
-                    onClick={() => setTradeSubTool(toolKey)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-300 hover:bg-[#182236] hover:text-white'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+            {/* Compact Sub-Tool Strip inside Trade Tab (hidden in Strategy Builder for clean Sensibull layout) */}
+            {!isSplitScrollStrategyBuilder && (
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0F1623] px-3 py-1.5">
+                {(
+                  [
+                    ['STRATEGY_BUILDER', 'Strategy Builder'],
+                    ['STRATEGY_WIZARD', 'Strategy Wizard'],
+                    ['EXPIRY_TRADES', 'Expiry Trades'],
+                    ['EASY_OPTIONS', 'Easy Options'],
+                    ['DRAFT_PORTFOLIOS', 'Draft Portfolios'],
+                    ['MINDFUL_TRADING', 'Mindful Trading'],
+                    ['LEARN_STRATEGIES', 'Learn Strategies'],
+                    ['LEARN_TRADING', 'Learn Trading'],
+                    ['VERIFIED_PNL', 'Verified P&L'],
+                  ] as const
+                ).map(([toolKey, label]) => {
+                  const active = tradeSubTool === toolKey;
+                  return (
+                    <button
+                      key={toolKey}
+                      type="button"
+                      onClick={() => setTradeSubTool(toolKey)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-300 hover:bg-[#182236] hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {tradeSubTool === 'STRATEGY_BUILDER' && (
               <>
-                <div className="grid grid-cols-1 items-start gap-4 xl:min-h-0 xl:flex-1 xl:grid-cols-12 xl:items-stretch xl:overflow-hidden">
+                <div className="grid grid-cols-1 items-start gap-3 xl:min-h-0 xl:flex-1 xl:grid-cols-12 xl:items-stretch xl:overflow-hidden">
                   <div className="xl:col-span-5 xl:h-full xl:min-h-0 xl:overflow-hidden">
                     <StrategyBuilder
                       symbol={symbol}
+                      instruments={fnoInstruments}
+                      onChangeSymbol={handleChangeSymbol}
+                      prevClose={prevClose}
+                      futPrice={futPrice}
+                      pcr={pcr}
+                      maxPain={maxPain}
+                      selectedExpiryId={selectedExpiryId}
+                      onSelectExpiry={handleSelectExpiry}
+                      onOpenSpotChart={handleOpenSpotChart}
+                      onOpenSettings={() => setIsFeedModalOpen(true)}
+                      backendInstrumentsSynced={backendInstrumentsSynced}
                       legs={legs}
                       chain={chain}
                       expiries={expiries}
@@ -3740,33 +3753,35 @@ export default function App() {
         </ErrorBoundary>
       </main>
 
-      <FooterBar
-        chainViewMode={chainViewMode}
-        onChangeChainViewMode={(mode) => {
-          setChainViewMode(mode);
-          if (activeTab !== 'OPTION_CHAIN' && activeTab !== 'TRADE') {
-            setActiveTab('OPTION_CHAIN');
+      {!isSplitScrollStrategyBuilder && (
+        <FooterBar
+          chainViewMode={chainViewMode}
+          onChangeChainViewMode={(mode) => {
+            setChainViewMode(mode);
+            if (activeTab !== 'OPTION_CHAIN' && activeTab !== 'TRADE') {
+              setActiveTab('OPTION_CHAIN');
+            }
+          }}
+          showOIBars={showOIBars}
+          onToggleOIBars={() => setShowOIBars((prev) => !prev)}
+          showIVColumn={showIVColumn}
+          onToggleIVColumn={() => setShowIVColumn((prev) => !prev)}
+          isLiveChartsActive={
+            isFloatingChartOpen ||
+            (activeTab === 'ANALYSE' && analyseSubTool === 'LIVE_OPTIONS_CHARTS')
           }
-        }}
-        showOIBars={showOIBars}
-        onToggleOIBars={() => setShowOIBars((prev) => !prev)}
-        showIVColumn={showIVColumn}
-        onToggleIVColumn={() => setShowIVColumn((prev) => !prev)}
-        isLiveChartsActive={
-          isFloatingChartOpen ||
-          (activeTab === 'ANALYSE' && analyseSubTool === 'LIVE_OPTIONS_CHARTS')
-        }
-        onOpenLiveCharts={() => {
-          setCandleChartTarget({
-            mode: 'SPOT',
-            nonce: Date.now(),
-          });
-          setIsFloatingChartOpen(true);
-          setIsFloatingChartMinimized(false);
-          if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
-        }}
-        onOpenSettings={() => setIsFeedModalOpen(true)}
-      />
+          onOpenLiveCharts={() => {
+            setCandleChartTarget({
+              mode: 'SPOT',
+              nonce: Date.now(),
+            });
+            setIsFloatingChartOpen(true);
+            setIsFloatingChartMinimized(false);
+            if (alwaysChartFullscreen) setIsFloatingChartMaximized(true);
+          }}
+          onOpenSettings={() => setIsFeedModalOpen(true)}
+        />
+      )}
 
       {activeTab !== 'TRADE' &&
         (activeTab !== 'ANALYSE' || analyseSubTool === 'LIVE_OPTIONS_CHARTS') &&
