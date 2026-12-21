@@ -469,7 +469,7 @@ export const Header: React.FC<HeaderProps> = ({
   ];
 
   return (
-    <header className="relative z-50 w-full border-b border-slate-800 bg-[#0B111C] text-slate-100">
+    <header className="sticky top-0 z-50 shrink-0 w-full border-b border-slate-800 bg-[#0B111C] text-slate-100">
       <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-6 px-4 py-2.5 sm:px-6">
         {/* Left: Custom Orange Geometric Bull + Rising Candlestick Curve SVG + OPTION CHALISA */}
         <div className="flex items-center gap-8">

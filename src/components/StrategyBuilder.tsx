@@ -81,10 +81,10 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
   return (
     <section
       aria-label="Strategy Builder"
-      className="flex flex-col rounded-lg border border-slate-200 bg-white shadow-xs"
+      className="flex flex-col rounded-lg border border-slate-200 bg-white shadow-xs xl:h-full xl:min-h-0"
     >
       {/* Header & Quick Presets */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-t-lg border-b border-slate-200 bg-white px-4 py-3">
         <div className="flex items-baseline gap-2.5">
           <h2 className="font-display text-sm font-bold text-slate-900">
             Strategy Builder
@@ -139,7 +139,7 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
       </div>
 
       {/* Summary Cards: Max Profit, Max Loss, Net Debit/Credit, POP, Breakevens */}
-      <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-5 sm:divide-y-0">
+      <div className="grid shrink-0 grid-cols-2 divide-x divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-5 sm:divide-y-0">
         <div className="px-3.5 py-3">
           <div className="text-[11px] font-medium text-slate-500">Max Profit</div>
           <div className="mt-1 font-mono text-sm font-bold text-emerald-600">
@@ -198,7 +198,7 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
       </div>
 
       {/* Portfolio Greeks + Estimated Margin Row */}
-      <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1.5 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-1.5 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono">
           <span className="text-slate-500">
             Delta{' '}
@@ -245,6 +245,7 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
       </div>
 
       {/* Active Legs List */}
+      <div className="min-h-0 flex-1 xl:overflow-y-auto overscroll-contain">
       {legs.length === 0 ? (
         <div className="flex flex-col items-center justify-center px-6 py-8 text-center">
           <p className="text-sm font-semibold text-slate-800">
@@ -448,6 +449,7 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
           })}
         </div>
       )}
+      </div>
     </section>
   );
 };

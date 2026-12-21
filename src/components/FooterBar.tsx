@@ -32,7 +32,7 @@ export const FooterBar: React.FC<FooterBarProps> = ({
   ];
 
   return (
-    <footer className="sticky bottom-0 z-30 w-full border-t border-[#1E3354] bg-[#0F1E36] text-slate-200">
+    <footer className="sticky bottom-0 z-30 shrink-0 w-full border-t border-[#1E3354] bg-[#0F1E36] text-slate-200">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-2 sm:px-6">
         {/* Left & Center View Toggles */}
         <div className="flex flex-wrap items-center gap-2">

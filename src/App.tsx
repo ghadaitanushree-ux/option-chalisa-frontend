@@ -2995,9 +2995,16 @@ export default function App() {
   };
 
   const activeLegsCount = legs.filter((l) => l.enabled).length;
+  const isSplitScrollStrategyBuilder =
+    activeTab === 'TRADE' && tradeSubTool === 'STRATEGY_BUILDER';
 
   return (
-    <div id="top" className="flex min-h-screen flex-col bg-[#090D16] text-slate-100">
+    <div
+      id="top"
+      className={`flex min-h-screen flex-col bg-[#090D16] text-slate-100 ${
+        isSplitScrollStrategyBuilder ? 'xl:h-screen xl:overflow-hidden' : ''
+      }`}
+    >
       <Header
         symbol={symbol}
         activeTab={activeTab}
@@ -3068,7 +3075,13 @@ export default function App() {
         />
       )}
 
-      <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-3.5 sm:px-6">
+      <main
+        className={`mx-auto w-full max-w-[1600px] flex-1 px-4 sm:px-6 ${
+          isSplitScrollStrategyBuilder
+            ? 'flex flex-col py-2.5 xl:min-h-0 xl:overflow-hidden'
+            : 'py-3.5'
+        }`}
+      >
         <ErrorBoundary
           title="OPTION CHALISA View Error"
           onReset={() => setActiveTab('HOME')}
@@ -3265,9 +3278,15 @@ export default function App() {
         )}
 
         {activeTab === 'TRADE' && (
-          <div className="space-y-4">
+          <div
+            className={
+              isSplitScrollStrategyBuilder
+                ? 'flex flex-col gap-3 xl:min-h-0 xl:flex-1 xl:overflow-hidden'
+                : 'space-y-4'
+            }
+          >
             {/* Compact Sub-Tool Strip inside Trade Tab */}
-            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0F1623] px-3 py-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0F1623] px-3 py-1.5">
               {(
                 [
                   ['STRATEGY_BUILDER', 'Strategy Builder'],
@@ -3301,8 +3320,8 @@ export default function App() {
 
             {tradeSubTool === 'STRATEGY_BUILDER' && (
               <>
-                <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
-                  <div className="xl:col-span-5">
+                <div className="grid grid-cols-1 items-start gap-4 xl:min-h-0 xl:flex-1 xl:grid-cols-12 xl:items-stretch xl:overflow-hidden">
+                  <div className="xl:col-span-5 xl:h-full xl:min-h-0 xl:overflow-hidden">
                     <StrategyBuilder
                       symbol={symbol}
                       legs={legs}
@@ -3323,7 +3342,7 @@ export default function App() {
                       }}
                     />
                   </div>
-                  <div className="xl:col-span-7">
+                  <div className="xl:col-span-7 xl:h-full xl:min-h-0 xl:overflow-hidden">
                     <PayoffChart
                       symbol={symbol}
                       legs={legs}
@@ -3337,8 +3356,8 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-slate-200 bg-white shadow-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                <div className="shrink-0 rounded-lg border border-slate-200 bg-white shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
                     <div className="text-xs">
                       <span className="font-semibold text-slate-800">
                         Option Chain Quick Picker
@@ -3356,7 +3375,7 @@ export default function App() {
                     </button>
                   </div>
                   {showChainInTrade && (
-                    <div className="border-t border-slate-200">
+                    <div className="border-t border-slate-200 xl:max-h-[38vh] xl:overflow-y-auto overscroll-contain">
                       <OptionChainTable
                         symbol={symbol}
                         selectedExpiryId={selectedExpiryId}

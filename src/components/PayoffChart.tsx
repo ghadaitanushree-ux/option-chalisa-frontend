@@ -572,10 +572,10 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
   return (
     <section
       aria-label="Interactive Payoff Chart"
-      className="flex flex-col rounded-lg border border-slate-200 bg-white shadow-xs"
+      className="flex flex-col rounded-lg border border-slate-200 bg-white shadow-xs xl:h-full xl:min-h-0 xl:overflow-y-auto overscroll-contain"
     >
       {/* Header & Legend */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-t-lg border-b border-slate-200 bg-white px-4 py-3">
         <div className="flex flex-wrap items-center gap-4">
           <h2 className="font-display text-sm font-bold text-slate-900">
             Payoff Chart
@@ -637,7 +637,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       </div>
 
       {/* Derived Payoff Summary Strip */}
-      <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 border-b border-slate-200 bg-slate-50/70 sm:grid-cols-4 sm:divide-y-0">
+      <div className="grid shrink-0 grid-cols-2 divide-x divide-y divide-slate-200 border-b border-slate-200 bg-slate-50/70 sm:grid-cols-4 sm:divide-y-0">
         <div className="px-3.5 py-2">
           <div className="flex items-center justify-between gap-1 text-[10px] font-medium text-slate-500">
             <span className="truncate">
@@ -697,7 +697,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       {/* Chart Viewport */}
       <div
         ref={chartContainerRef}
-        className="relative h-[370px] w-full px-2 pt-2 pb-2"
+        className="relative h-[370px] shrink-0 w-full px-2 pt-2 pb-2"
       >
         {activeLegs.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-slate-500">
@@ -963,7 +963,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       </div>
 
       {/* Interactive Date & Time + Target Spot + IV Shift Simulator */}
-      <div className="grid grid-cols-1 divide-y divide-slate-200 border-t border-slate-200 bg-slate-50 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+      <div className="grid shrink-0 grid-cols-1 divide-y divide-slate-200 border-t border-slate-200 bg-slate-50 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
         {/* Left: Calendar Date & Minute-Level Time Simulator */}
         <div className="flex flex-col justify-between gap-2.5 px-4 py-3 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
