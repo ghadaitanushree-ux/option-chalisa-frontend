@@ -9,6 +9,7 @@ import {
   OptionType,
   OrderRecord,
   StrategyLeg,
+  TradingMode,
 } from '../types/options';
 import { FnoInstrument } from '../data/fnoInstruments';
 import { normalizeExpiryToIso } from '../utils/feedParser';
@@ -456,6 +457,8 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
 
 interface PositionsViewProps {
   legs: StrategyLeg[];
+  orders?: OrderRecord[];
+  tradingMode?: TradingMode;
   activeSymbol: string;
   activeExpiryId: string;
   chain: OptionChainRow[];
@@ -469,6 +472,8 @@ interface PositionsViewProps {
 
 export const PositionsView: React.FC<PositionsViewProps> = ({
   legs,
+  orders = [],
+  tradingMode = 'virtual',
   activeSymbol,
   activeExpiryId,
   chain,
@@ -479,6 +484,12 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
   onRefresh,
   onGoAnalyse,
 }) => {
+  const [modeFilter, setModeFilter] = useState<'ALL' | TradingMode>(tradingMode);
+
+  useEffect(() => {
+    setModeFilter(tradingMode);
+  }, [tradingMode]);
+
   const activeLegs = useMemo(() => legs.filter((l) => l.enabled), [legs]);
 
   const enrichedLegs = useMemo(() => {
@@ -524,16 +535,73 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
     liveQuotesBySymbol,
   ]);
 
+  const modeOrderSummary = useMemo(() => {
+    let virtualPnl = 0;
+    let livePnl = 0;
+    let virtualCount = 0;
+    let liveCount = 0;
+    const executedRows = orders
+      .filter((ord) => ord.status === 'EXECUTED' || ord.status === 'OPEN')
+      .map((ord) => {
+        const resolved = resolveLiveContractLtp({
+          symbol: ord.symbol,
+          expiry: ord.expiry,
+          strike: ord.strike,
+          type: ord.type,
+          fallbackPrice: ord.price,
+          activeSymbol,
+          activeExpiryId,
+          activeChain: chain,
+          liveChainsByKey,
+        });
+        const qty = ord.lots * getLotSize(ord.symbol);
+        const sign = ord.side === 'BUY' ? 1 : -1;
+        const mtm = sign * (resolved.ltp - ord.price) * qty;
+        const ordMode: TradingMode = ord.mode === 'live' ? 'live' : 'virtual';
+        if (ordMode === 'live') {
+          livePnl += mtm;
+          liveCount += 1;
+        } else {
+          virtualPnl += mtm;
+          virtualCount += 1;
+        }
+        return {
+          ord,
+          ordMode,
+          ltp: resolved.ltp,
+          isLiveMatched: resolved.isLiveMatched,
+          qty,
+          mtm,
+        };
+      });
+
+    const filteredOrders =
+      modeFilter === 'ALL'
+        ? executedRows
+        : executedRows.filter((r) => r.ordMode === modeFilter);
+
+    return { virtualPnl, livePnl, virtualCount, liveCount, filteredOrders };
+  }, [orders, modeFilter, activeSymbol, activeExpiryId, chain, liveChainsByKey]);
+
   const badge = formatSourceLabel(feedMode, liveStatus);
 
   return (
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-display text-sm font-bold text-slate-900">
-              Simulated Open Positions
+              Open Positions
             </h2>
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                tradingMode === 'live'
+                  ? 'bg-rose-100 text-rose-700 border border-rose-200'
+                  : 'bg-blue-50 text-blue-700 border border-blue-200'
+              }`}
+            >
+              {tradingMode} mode
+            </span>
             <span
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
                 badge.isLive
@@ -546,24 +614,63 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-500">
-            Synchronized by exact symbol, expiry &amp; strike with your live Option Chain feed.
+            Separate Virtual (Paper) and Live (Broker) positions with live Option Chain MTM.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {enrichedLegs.rows.length > 0 && (
-            <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
-              <span className="text-slate-500">Total MTM: </span>
-              <span
-                className={`font-mono font-bold ${
-                  enrichedLegs.totalMtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div
+            role="group"
+            aria-label="Filter positions by mode"
+            className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold"
+          >
+            {(['virtual', 'live', 'ALL'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setModeFilter(m)}
+                className={`rounded px-2.5 py-1 transition-colors ${
+                  modeFilter === m
+                    ? m === 'live'
+                      ? 'bg-rose-600 text-white'
+                      : m === 'virtual'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-800 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {formatSignedINR(enrichedLegs.totalMtm, 2)}
-              </span>
-            </div>
-          )}
-          {onRefresh && enrichedLegs.rows.length > 0 && (
+                {m === 'virtual'
+                  ? `Virtual (${modeOrderSummary.virtualCount})`
+                  : m === 'live'
+                  ? `Live (${modeOrderSummary.liveCount})`
+                  : 'All'}
+              </button>
+            ))}
+          </div>
+
+          <div className="rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs">
+            <span className="text-slate-600">Virtual P&amp;L: </span>
+            <span
+              className={`font-mono font-bold ${
+                modeOrderSummary.virtualPnl >= 0 ? 'text-emerald-600' : 'text-rose-600'
+              }`}
+            >
+              {formatSignedINR(modeOrderSummary.virtualPnl, 0)}
+            </span>
+          </div>
+
+          <div className="rounded-md border border-rose-200 bg-rose-50/70 px-2.5 py-1 text-xs">
+            <span className="text-slate-600">Live P&amp;L: </span>
+            <span
+              className={`font-mono font-bold ${
+                modeOrderSummary.livePnl >= 0 ? 'text-emerald-600' : 'text-rose-600'
+              }`}
+            >
+              {formatSignedINR(modeOrderSummary.livePnl, 0)}
+            </span>
+          </div>
+
+          {onRefresh && (enrichedLegs.rows.length > 0 || orders.length > 0) && (
             <button
               type="button"
               onClick={onRefresh}
@@ -583,9 +690,132 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
         </div>
       </div>
 
+      {/* Executed Positions filtered by Virtual / Live / All */}
+      <div className="border-b border-slate-200">
+        <div className="flex items-center justify-between bg-slate-50 px-4 py-2 text-[11px] font-semibold text-slate-600">
+          <span>
+            Executed {modeFilter === 'ALL' ? 'All' : modeFilter.toUpperCase()} Positions (
+            {modeOrderSummary.filteredOrders.length})
+          </span>
+          {enrichedLegs.rows.length > 0 && (
+            <span>
+              Active Builder Draft MTM:{' '}
+              <strong
+                className={`font-mono ${
+                  enrichedLegs.totalMtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                }`}
+              >
+                {formatSignedINR(enrichedLegs.totalMtm, 2)}
+              </strong>
+            </span>
+          )}
+        </div>
+
+        {modeOrderSummary.filteredOrders.length === 0 ? (
+          <div className="py-6 text-center text-xs text-slate-500">
+            No {modeFilter === 'ALL' ? '' : `${modeFilter.toUpperCase()} `}executed
+            positions yet. Execute trades from Strategy Builder to track them here.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead className="border-y border-slate-200 bg-slate-50/70 text-slate-500">
+                <tr>
+                  <th className="px-4 py-2 text-left font-semibold">Mode</th>
+                  <th className="px-4 py-2 text-left font-semibold">Contract</th>
+                  <th className="px-4 py-2 text-center font-semibold">Side</th>
+                  <th className="px-4 py-2 text-right font-semibold">Qty</th>
+                  <th className="px-4 py-2 text-right font-semibold">Avg Price</th>
+                  <th className="px-4 py-2 text-right font-semibold">Live LTP</th>
+                  <th className="px-4 py-2 text-right font-semibold">Unrealized MTM</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/80 font-mono">
+                {modeOrderSummary.filteredOrders.map(
+                  ({ ord, ordMode, ltp, isLiveMatched, qty, mtm }) => (
+                    <tr key={ord.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-2 font-sans">
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                            ordMode === 'live'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-blue-50 text-blue-700'
+                          }`}
+                        >
+                          {ordMode}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2 font-sans">
+                        <div className="flex items-center gap-2 font-semibold text-slate-900">
+                          <span>
+                            {ord.symbol} {ord.strike} {ord.type}
+                          </span>
+                          {ord.expiry && (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                              {ord.expiry}
+                            </span>
+                          )}
+                        </div>
+                        {ord.brokerOrderId && (
+                          <div className="font-mono text-[10px] text-slate-500">
+                            Broker ID: {ord.brokerOrderId}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2 text-center font-sans">
+                        <span
+                          className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                            ord.side === 'BUY'
+                              ? 'bg-blue-50 text-blue-700'
+                              : 'bg-orange-50 text-orange-700'
+                          }`}
+                        >
+                          {ord.side}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2 text-right text-slate-700">
+                        {ord.side === 'SELL' ? `-${qty}` : `+${qty}`}
+                      </td>
+                      <td className="px-4 py-2 text-right text-slate-700">
+                        ₹{ord.price.toFixed(2)}
+                      </td>
+                      <td className="px-4 py-2 text-right font-semibold text-slate-900">
+                        <span>₹{ltp.toFixed(2)}</span>
+                        <span
+                          className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[9px] font-bold ${
+                            isLiveMatched
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {isLiveMatched ? 'SYNC' : 'EXEC'}
+                        </span>
+                      </td>
+                      <td
+                        className={`px-4 py-2 text-right font-bold ${
+                          mtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                        }`}
+                      >
+                        {formatSignedINR(mtm, 2)}
+                      </td>
+                    </tr>
+                  )
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Active Strategy Builder Legs Preview */}
+      {enrichedLegs.rows.length > 0 && (
+        <div className="bg-slate-50/40 px-4 py-2 text-[11px] font-semibold text-slate-600">
+          Simulated Builder Legs ({enrichedLegs.rows.length})
+        </div>
+      )}
       {enrichedLegs.rows.length === 0 ? (
-        <div className="py-12 text-center text-xs text-slate-500">
-          No open positions. Add legs from the Option Chain to track live MTM.
+        <div className="py-8 text-center text-xs text-slate-500">
+          No open builder legs. Add legs from the Option Chain to simulate payoff &amp; MTM.
         </div>
       ) : (
         <div className="overflow-x-auto">
@@ -668,6 +898,7 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
 
 interface OrdersViewProps {
   orders: OrderRecord[];
+  tradingMode?: TradingMode;
   activeSymbol: string;
   activeExpiryId: string;
   chain: OptionChainRow[];
@@ -680,6 +911,7 @@ interface OrdersViewProps {
 
 export const OrdersView: React.FC<OrdersViewProps> = ({
   orders,
+  tradingMode = 'virtual',
   activeSymbol,
   activeExpiryId,
   chain,
@@ -689,8 +921,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onRefresh,
   onClearOrders,
 }) => {
+  const [modeFilter, setModeFilter] = useState<'ALL' | TradingMode>(tradingMode);
+
+  useEffect(() => {
+    setModeFilter(tradingMode);
+  }, [tradingMode]);
+
   const enrichedOrders = useMemo(() => {
-    let totalMtm = 0;
+    let virtualMtm = 0;
+    let liveMtm = 0;
+    let virtualCount = 0;
+    let liveCount = 0;
     const rows = orders.map((ord) => {
       const resolved = resolveLiveContractLtp({
         symbol: ord.symbol,
@@ -705,19 +946,32 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       });
       const qty = ord.lots * getLotSize(ord.symbol);
       const sign = ord.side === 'BUY' ? 1 : -1;
-      const mtm = sign * (resolved.ltp - ord.price) * qty;
-      totalMtm += mtm;
+      const ordMode: TradingMode = ord.mode === 'live' ? 'live' : 'virtual';
+      const isFilled = ord.status === 'EXECUTED' || ord.status === 'OPEN';
+      const mtm = isFilled ? sign * (resolved.ltp - ord.price) * qty : 0;
+      if (ordMode === 'live') {
+        liveCount += 1;
+        if (isFilled) liveMtm += mtm;
+      } else {
+        virtualCount += 1;
+        if (isFilled) virtualMtm += mtm;
+      }
 
       return {
         ord,
+        ordMode,
         liveLtp: resolved.ltp,
         isLiveMatched: resolved.isLiveMatched,
         qty,
         mtm,
       };
     });
-    return { rows, totalMtm };
-  }, [orders, activeSymbol, activeExpiryId, chain, liveChainsByKey]);
+
+    const filteredRows =
+      modeFilter === 'ALL' ? rows : rows.filter((r) => r.ordMode === modeFilter);
+
+    return { filteredRows, virtualMtm, liveMtm, virtualCount, liveCount };
+  }, [orders, modeFilter, activeSymbol, activeExpiryId, chain, liveChainsByKey]);
 
   const badge = formatSourceLabel(feedMode, liveStatus);
 
@@ -725,10 +979,19 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-display text-sm font-bold text-slate-900">
               Session Order Book
             </h2>
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                tradingMode === 'live'
+                  ? 'bg-rose-100 text-rose-700 border border-rose-200'
+                  : 'bg-blue-50 text-blue-700 border border-blue-200'
+              }`}
+            >
+              {tradingMode} mode
+            </span>
             <span
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
                 badge.isLive
@@ -741,23 +1004,62 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-500">
-            Simulated trades executed from Option Chain with real-time LTP &amp; post-execution MTM tracking.
+            Separate Virtual (paper) and Live (broker API) orders with real-time LTP &amp; MTM tracking.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {orders.length > 0 && (
-            <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
-              <span className="text-slate-500">Live Order MTM: </span>
-              <span
-                className={`font-mono font-bold ${
-                  enrichedOrders.totalMtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div
+            role="group"
+            aria-label="Filter orders by mode"
+            className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold"
+          >
+            {(['virtual', 'live', 'ALL'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setModeFilter(m)}
+                className={`rounded px-2.5 py-1 transition-colors ${
+                  modeFilter === m
+                    ? m === 'live'
+                      ? 'bg-rose-600 text-white'
+                      : m === 'virtual'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-800 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {formatSignedINR(enrichedOrders.totalMtm, 2)}
-              </span>
-            </div>
-          )}
+                {m === 'virtual'
+                  ? `Virtual (${enrichedOrders.virtualCount})`
+                  : m === 'live'
+                  ? `Live (${enrichedOrders.liveCount})`
+                  : 'All'}
+              </button>
+            ))}
+          </div>
+
+          <div className="rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs">
+            <span className="text-slate-600">Virtual P&amp;L: </span>
+            <span
+              className={`font-mono font-bold ${
+                enrichedOrders.virtualMtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+              }`}
+            >
+              {formatSignedINR(enrichedOrders.virtualMtm, 0)}
+            </span>
+          </div>
+
+          <div className="rounded-md border border-rose-200 bg-rose-50/70 px-2.5 py-1 text-xs">
+            <span className="text-slate-600">Live P&amp;L: </span>
+            <span
+              className={`font-mono font-bold ${
+                enrichedOrders.liveMtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+              }`}
+            >
+              {formatSignedINR(enrichedOrders.liveMtm, 0)}
+            </span>
+          </div>
+
           {onRefresh && orders.length > 0 && (
             <button
               type="button"
@@ -780,9 +1082,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         </div>
       </div>
 
-      {orders.length === 0 ? (
+      {enrichedOrders.filteredRows.length === 0 ? (
         <div className="py-12 text-center text-xs text-slate-500">
-          No orders logged in this session yet. Click B or S on any strike in the Option Chain.
+          No {modeFilter === 'ALL' ? '' : `${modeFilter.toUpperCase()} `}orders logged in
+          this session yet.
         </div>
       ) : (
         <div className="overflow-x-auto">
@@ -790,6 +1093,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
               <tr>
                 <th className="px-4 py-2.5 text-left font-semibold">Time</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Mode</th>
                 <th className="px-4 py-2.5 text-left font-semibold">Instrument</th>
                 <th className="px-4 py-2.5 text-center font-semibold">Side</th>
                 <th className="px-4 py-2.5 text-right font-semibold">Lots (Qty)</th>
@@ -800,60 +1104,93 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 font-mono">
-              {enrichedOrders.rows.map(({ ord, liveLtp, isLiveMatched, qty, mtm }) => (
-                <tr key={ord.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-2.5 text-slate-500">{ord.timestamp}</td>
-                  <td className="px-4 py-2.5 font-sans font-semibold text-slate-900">
-                    <span>
-                      {ord.symbol} {ord.strike} {ord.type}
-                    </span>
-                    {ord.expiry && (
-                      <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                        {ord.expiry}
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-2.5 text-center font-sans">
-                    <span
-                      className={`rounded px-2 py-0.5 text-[11px] font-bold ${
-                        ord.side === 'BUY'
-                          ? 'bg-blue-50 text-blue-700'
-                          : 'bg-orange-50 text-orange-700'
-                      }`}
-                    >
-                      {ord.side}
-                    </span>
-                  </td>
-                  <td className="px-4 py-2.5 text-right text-slate-700">
-                    {ord.lots}L ({qty})
-                  </td>
-                  <td className="px-4 py-2.5 text-right text-slate-700">
-                    ₹{ord.price.toFixed(2)}
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
-                    <span>₹{liveLtp.toFixed(2)}</span>
-                    <span
-                      className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[9px] font-bold ${
-                        isLiveMatched
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-slate-100 text-slate-500'
-                      }`}
-                    >
-                      {isLiveMatched ? 'SYNC' : 'EXEC'}
-                    </span>
-                  </td>
-                  <td
-                    className={`px-4 py-2.5 text-right font-bold ${
-                      mtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                    }`}
-                  >
-                    {formatSignedINR(mtm, 2)}
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-sans font-semibold text-emerald-600">
-                    {ord.status}
-                  </td>
-                </tr>
-              ))}
+              {enrichedOrders.filteredRows.map(
+                ({ ord, ordMode, liveLtp, isLiveMatched, qty, mtm }) => {
+                  const statusTone =
+                    ord.status === 'REJECTED' || ord.status === 'FAILED'
+                      ? 'text-rose-600'
+                      : ord.status === 'PENDING'
+                      ? 'text-amber-600'
+                      : 'text-emerald-600';
+                  return (
+                    <tr key={ord.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-2.5 text-slate-500">{ord.timestamp}</td>
+                      <td className="px-4 py-2.5 font-sans">
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                            ordMode === 'live'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-blue-50 text-blue-700'
+                          }`}
+                        >
+                          {ordMode}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 font-sans font-semibold text-slate-900">
+                        <div>
+                          <span>
+                            {ord.symbol} {ord.strike} {ord.type}
+                          </span>
+                          {ord.expiry && (
+                            <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                              {ord.expiry}
+                            </span>
+                          )}
+                        </div>
+                        {ord.brokerOrderId && (
+                          <div className="font-mono text-[10px] font-normal text-slate-500">
+                            ID: {ord.brokerOrderId}
+                          </div>
+                        )}
+                        {ord.errorMessage && (
+                          <div className="text-[10px] font-normal text-rose-600">
+                            {ord.errorMessage}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-center font-sans">
+                        <span
+                          className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                            ord.side === 'BUY'
+                              ? 'bg-blue-50 text-blue-700'
+                              : 'bg-orange-50 text-orange-700'
+                          }`}
+                        >
+                          {ord.side}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-slate-700">
+                        {ord.lots}L ({qty})
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-slate-700">
+                        ₹{ord.price.toFixed(2)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
+                        <span>₹{liveLtp.toFixed(2)}</span>
+                        <span
+                          className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[9px] font-bold ${
+                            isLiveMatched
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {isLiveMatched ? 'SYNC' : 'EXEC'}
+                        </span>
+                      </td>
+                      <td
+                        className={`px-4 py-2.5 text-right font-bold ${
+                          mtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                        }`}
+                      >
+                        {formatSignedINR(mtm, 2)}
+                      </td>
+                      <td className={`px-4 py-2.5 text-right font-sans font-semibold ${statusTone}`}>
+                        {ord.status}
+                      </td>
+                    </tr>
+                  );
+                }
+              )}
             </tbody>
           </table>
         </div>

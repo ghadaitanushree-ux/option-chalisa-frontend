@@ -12,6 +12,7 @@ import {
   OptionChainRow,
   OrderRecord,
   StrategyLeg,
+  TradingMode,
 } from '../types/options';
 import { getATMStrike, getLotSize } from '../utils/strategyMath';
 import { formatSignedINR } from '../utils/formatters';
@@ -613,6 +614,7 @@ const MiniPayoffSvg: React.FC<{ curve: Array<[number, number]>; uid: string }> =
 interface StrategyLibraryTabsProps {
   activeTab: BuilderLibraryTab;
   onChangeTab: (tab: BuilderLibraryTab) => void;
+  tradingMode?: TradingMode;
   symbol: string;
   spot: number;
   chain: OptionChainRow[];
@@ -633,6 +635,7 @@ interface StrategyLibraryTabsProps {
 export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
   activeTab,
   onChangeTab,
+  tradingMode = 'virtual',
   symbol,
   spot,
   chain,
@@ -653,6 +656,16 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
   const [readyExpiryId, setReadyExpiryId] = useState<string>(selectedExpiryId);
   const [saveName, setSaveName] = useState('');
   const [draftName, setDraftName] = useState('');
+
+  const modeOrders = useMemo(
+    () => orders.filter((o) => (o.mode ?? 'virtual') === tradingMode),
+    [orders, tradingMode]
+  );
+
+  const modeDrafts = useMemo(
+    () => drafts.filter((d) => (d.mode ?? 'virtual') === tradingMode),
+    [drafts, tradingMode]
+  );
 
   const effectiveReadyExpiryId = useMemo(() => {
     if (expiries.some((e) => e.id === readyExpiryId)) return readyExpiryId;
@@ -731,9 +744,9 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
   };
 
   const handleLoadAllOrders = () => {
-    if (orders.length === 0) return;
+    if (modeOrders.length === 0) return;
     onLoadStrategy(
-      orders.map((ord, idx) => ({
+      modeOrders.map((ord, idx) => ({
         id: `pos-leg-${Date.now()}-${idx}`,
         symbol: ord.symbol,
         side: ord.side,
@@ -766,7 +779,7 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
     count?: number;
   }> = [
     { key: 'READY_MADE', label: 'Ready-made' },
-    { key: 'POSITIONS', label: 'Positions', count: orders.length || undefined },
+    { key: 'POSITIONS', label: 'Positions', count: modeOrders.length || undefined },
     {
       key: 'SAVED',
       label: 'Saved Strategies',
@@ -775,7 +788,7 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
     {
       key: 'DRAFTS',
       label: 'Draft Portfolios',
-      count: drafts.length || undefined,
+      count: modeDrafts.length || undefined,
     },
   ];
 
@@ -911,10 +924,27 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
           <div>
             <div className="mb-2.5 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                <Layers className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                <span>Open Paper Positions ({orders.length})</span>
+                <Layers
+                  className={`h-3.5 w-3.5 ${
+                    tradingMode === 'live' ? 'text-rose-600' : 'text-blue-600'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {tradingMode === 'live' ? 'Live Broker Positions' : 'Paper Positions'} (
+                  {modeOrders.length})
+                </span>
+                <span
+                  className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                    tradingMode === 'live'
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-blue-100 text-blue-700'
+                  }`}
+                >
+                  {tradingMode}
+                </span>
               </span>
-              {orders.length > 0 && (
+              {modeOrders.length > 0 && (
                 <button
                   type="button"
                   onClick={handleLoadAllOrders}
@@ -925,16 +955,22 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
               )}
             </div>
 
-            {orders.length === 0 ? (
+            {modeOrders.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-4 py-6 text-center text-xs text-slate-500">
-                No executed positions yet. Click{' '}
-                <strong className="text-blue-600">Trade All</strong> above to paper
-                trade active legs here.
+                No {tradingMode === 'live' ? 'live broker' : 'virtual paper'} positions
+                yet. Click{' '}
+                <strong
+                  className={tradingMode === 'live' ? 'text-rose-600' : 'text-blue-600'}
+                >
+                  {tradingMode === 'live' ? 'Trade All (LIVE)' : 'Trade All'}
+                </strong>{' '}
+                above to execute active legs.
               </div>
             ) : (
               <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-                {orders.map((ord) => {
+                {modeOrders.map((ord) => {
                   const { ltp, mtm } = getOrderMtm(ord);
+                  const ordMode = ord.mode ?? 'virtual';
                   const expLabel =
                     expiries.find((e) => e.id === ord.expiry)?.shortLabel ||
                     ord.expiry ||
@@ -945,6 +981,15 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
                       className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                            ordMode === 'live'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-blue-50 text-blue-700'
+                          }`}
+                        >
+                          {ordMode}
+                        </span>
                         <span
                           className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                             ord.side === 'BUY'
@@ -960,6 +1005,11 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
                         <span className="text-[11px] text-slate-500">
                           {expLabel} · {ord.lots}L
                         </span>
+                        {(ord.status === 'REJECTED' || ord.status === 'FAILED') && (
+                          <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-rose-700">
+                            {ord.status}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2.5 font-mono text-[11px]">
@@ -1072,7 +1122,7 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
                 e.preventDefault();
                 if (currentLegs.length === 0) return;
                 const label =
-                  draftName.trim() || `${symbol} Draft #${drafts.length + 1}`;
+                  draftName.trim() || `${symbol} Draft #${modeDrafts.length + 1}`;
                 onSaveDraft(label, currentLegs);
                 setDraftName('');
               }}
@@ -1095,49 +1145,63 @@ export const StrategyLibraryTabs: React.FC<StrategyLibraryTabsProps> = ({
               </button>
             </form>
 
-            {drafts.length === 0 ? (
+            {modeDrafts.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-4 py-6 text-center text-xs text-slate-500">
-                No draft portfolios yet. Click{' '}
-                <strong className="text-blue-600">Add to Drafts</strong> to track
-                virtual baskets.
+                No {tradingMode.toUpperCase()} draft portfolios yet. Click{' '}
+                <strong className="text-blue-600">Add to Drafts</strong> to save baskets
+                for this mode.
               </div>
             ) : (
               <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-                {drafts.map((draft) => (
-                  <div
-                    key={draft.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate font-semibold text-slate-900">
-                        {draft.name}
+                {modeDrafts.map((draft) => {
+                  const dMode = draft.mode ?? 'virtual';
+                  return (
+                    <div
+                      key={draft.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-semibold text-slate-900">
+                            {draft.name}
+                          </span>
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                              dMode === 'live'
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-blue-50 text-blue-700'
+                            }`}
+                          >
+                            {dMode}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {draft.symbol} · {draft.legs.length} leg
+                          {draft.legs.length === 1 ? '' : 's'} · {draft.createdAt}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {draft.symbol} · {draft.legs.length} leg
-                        {draft.legs.length === 1 ? '' : 's'} · {draft.createdAt}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onLoadStrategy(draft.legs)}
-                        className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
-                      >
-                        Load
-                      </button>
-                      {onDeleteDraft && (
+                      <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          aria-label={`Delete ${draft.name}`}
-                          onClick={() => onDeleteDraft(draft.id)}
-                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          onClick={() => onLoadStrategy(draft.legs)}
+                          className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          Load
                         </button>
-                      )}
+                        {onDeleteDraft && (
+                          <button
+                            type="button"
+                            aria-label={`Delete ${draft.name}`}
+                            onClick={() => onDeleteDraft(draft.id)}
+                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

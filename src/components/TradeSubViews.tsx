@@ -27,6 +27,7 @@ import {
   StrategyLeg,
   StrategyMetrics,
   StrategyPresetKey,
+  TradingMode,
 } from '../types/options';
 import { normalizeExpiryToIso } from '../utils/feedParser';
 import {
@@ -692,6 +693,7 @@ interface DraftPortfoliosViewProps {
   selectedExpiry: ExpiryOption;
   currentLegs: StrategyLeg[];
   drafts: DraftPortfolio[];
+  tradingMode?: TradingMode;
   onSaveCurrentAsDraft: (name: string) => void;
   onCreateSampleDraft: (preset: StrategyPresetKey) => void;
   onLoadDraft: (legs: StrategyLeg[]) => void;
@@ -707,13 +709,35 @@ export const DraftPortfoliosView: React.FC<DraftPortfoliosViewProps> = ({
   selectedExpiry,
   currentLegs,
   drafts,
+  tradingMode = 'virtual',
   onSaveCurrentAsDraft,
   onCreateSampleDraft,
   onLoadDraft,
   onDeleteDraft,
 }) => {
   const [draftName, setDraftName] = useState<string>('');
+  const [modeFilter, setModeFilter] = useState<'ALL' | TradingMode>(tradingMode);
+
+  useEffect(() => {
+    setModeFilter(tradingMode);
+  }, [tradingMode]);
+
   const activeLegsCount = currentLegs.filter((l) => l.enabled).length;
+  const virtualCount = useMemo(
+    () => drafts.filter((d) => (d.mode ?? 'virtual') === 'virtual').length,
+    [drafts]
+  );
+  const liveCount = useMemo(
+    () => drafts.filter((d) => d.mode === 'live').length,
+    [drafts]
+  );
+  const filteredDrafts = useMemo(
+    () =>
+      modeFilter === 'ALL'
+        ? drafts
+        : drafts.filter((d) => (d.mode ?? 'virtual') === modeFilter),
+    [drafts, modeFilter]
+  );
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -730,11 +754,22 @@ export const DraftPortfoliosView: React.FC<DraftPortfoliosViewProps> = ({
       <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-sm font-bold text-slate-900">
-              Draft Portfolios — Virtual Basket Tracker
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-sm font-bold text-slate-900">
+                Draft Portfolios — Basket Tracker
+              </h2>
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                  tradingMode === 'live'
+                    ? 'bg-rose-100 text-rose-700'
+                    : 'bg-blue-50 text-blue-700'
+                }`}
+              >
+                {tradingMode} mode
+              </span>
+            </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              Save multi-leg option baskets and track live MTM P&amp;L against the active {symbol} chain without placing real orders.
+              Save multi-leg option baskets tagged by {tradingMode.toUpperCase()} mode and track live MTM P&amp;L against the active {symbol} chain.
             </p>
           </div>
 
@@ -779,16 +814,45 @@ export const DraftPortfoliosView: React.FC<DraftPortfoliosViewProps> = ({
               <span>{label}</span>
             </button>
           ))}
+          <div
+            role="group"
+            aria-label="Filter drafts by mode"
+            className="ml-auto inline-flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold"
+          >
+            {(['virtual', 'live', 'ALL'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setModeFilter(m)}
+                className={`rounded px-2.5 py-0.5 transition-colors ${
+                  modeFilter === m
+                    ? m === 'live'
+                      ? 'bg-rose-600 text-white'
+                      : m === 'virtual'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-800 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {m === 'virtual'
+                  ? `Virtual (${virtualCount})`
+                  : m === 'live'
+                  ? `Live (${liveCount})`
+                  : `All (${drafts.length})`}
+              </button>
+            ))}
+          </div>
         </div>
       </section>
 
-      {drafts.length === 0 ? (
+      {filteredDrafts.length === 0 ? (
         <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
-          No draft portfolios saved yet. Use Quick Create above or add legs in the Option Chain / Strategy Builder and save them here.
+          No {modeFilter === 'ALL' ? '' : `${modeFilter.toUpperCase()} `}draft portfolios
+          saved yet. Use Quick Create above or add legs in the Strategy Builder and save them here.
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {drafts.map((draft) => {
+          {filteredDrafts.map((draft) => {
             const draftSymUpper = draft.symbol.trim().toUpperCase();
             const firstExpIso = draft.legs[0]?.expiry
               ? normalizeExpiryToIso(draft.legs[0].expiry)
@@ -840,10 +904,19 @@ export const DraftPortfoliosView: React.FC<DraftPortfoliosViewProps> = ({
                 <div>
                   <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="font-display text-sm font-bold text-slate-900">
                           {draft.name}
                         </h3>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                            (draft.mode ?? 'virtual') === 'live'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-blue-50 text-blue-700'
+                          }`}
+                        >
+                          {draft.mode ?? 'virtual'}
+                        </span>
                         <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
                           {draft.symbol}
                         </span>

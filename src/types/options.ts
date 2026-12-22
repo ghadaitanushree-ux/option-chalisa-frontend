@@ -61,6 +61,8 @@ export interface StrategyLeg {
   enabled: boolean;
 }
 
+export type TradingMode = 'virtual' | 'live';
+
 export interface OrderRecord {
   id: string;
   timestamp: string;
@@ -71,7 +73,11 @@ export interface OrderRecord {
   strike: number;
   lots: number;
   price: number;
-  status: 'EXECUTED' | 'OPEN';
+  status: 'EXECUTED' | 'OPEN' | 'PENDING' | 'REJECTED' | 'FAILED';
+  mode?: TradingMode;
+  idempotencyKey?: string;
+  brokerOrderId?: string;
+  errorMessage?: string;
 }
 
 export interface LiveQuoteSnapshot {
@@ -158,6 +164,7 @@ export interface DraftPortfolio {
   symbol: string;
   createdAt: string;
   legs: StrategyLeg[];
+  mode?: TradingMode;
 }
 
 export type AnalyseSubTool =

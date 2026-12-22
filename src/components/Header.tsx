@@ -39,6 +39,7 @@ import {
   AnalyseSubTool,
   NavTabKey,
   TradeSubTool,
+  TradingMode,
   UserProfile,
 } from '../types/options';
 import { RegisteredAccountPublic } from '../utils/authAccounts';
@@ -73,6 +74,8 @@ interface HeaderProps {
   onOpenSignUp: () => void;
   onOpenAccountsList: () => void;
   onLogout: () => void;
+  tradingMode?: TradingMode;
+  onChangeTradingMode?: (mode: TradingMode) => void;
 }
 
 interface TradeMenuItem {
@@ -259,6 +262,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSignUp,
   onOpenAccountsList,
   onLogout,
+  tradingMode = 'virtual',
+  onChangeTradingMode,
 }) => {
   const [profileOpen, setProfileOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<'TRADE' | 'ANALYSE' | null>(null);
@@ -762,6 +767,50 @@ export const Header: React.FC<HeaderProps> = ({
           ref={profileContainerRef}
           className="relative flex items-center gap-2 shrink-0"
         >
+          {onChangeTradingMode && (
+            <div
+              role="group"
+              aria-label="Trading mode selector"
+              title={
+                tradingMode === 'live'
+                  ? 'LIVE Mode — Trade All sends real broker orders after confirmation'
+                  : 'VIRTUAL Mode — Trade All executes paper orders only'
+              }
+              className="inline-flex items-center rounded-lg border border-slate-700 bg-[#090D16] p-0.5 text-[10px] font-bold tracking-wide shrink-0"
+            >
+              <button
+                type="button"
+                aria-pressed={tradingMode === 'virtual'}
+                onClick={() => onChangeTradingMode('virtual')}
+                className={`rounded-md px-2 py-1 transition-colors whitespace-nowrap ${
+                  tradingMode === 'virtual'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                VIRTUAL
+              </button>
+              <button
+                type="button"
+                aria-pressed={tradingMode === 'live'}
+                onClick={() => onChangeTradingMode('live')}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 transition-colors whitespace-nowrap ${
+                  tradingMode === 'live'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {tradingMode === 'live' && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-white"
+                  />
+                )}
+                <span>LIVE</span>
+              </button>
+            </div>
+          )}
+
           {!authAccount && (
             <div className="hidden md:inline-flex items-center gap-1.5 shrink-0">
               <button

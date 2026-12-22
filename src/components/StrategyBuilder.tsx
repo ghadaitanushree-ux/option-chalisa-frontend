@@ -24,6 +24,7 @@ import {
   StrategyLeg,
   StrategyMetrics,
   StrategyPresetKey,
+  TradingMode,
 } from '../types/options';
 import { getLotSize } from '../utils/strategyMath';
 import { formatINR, formatSignedINR } from '../utils/formatters';
@@ -67,6 +68,8 @@ interface StrategyBuilderProps {
   onSaveDraft?: (name: string, legs: StrategyLeg[]) => void;
   onDeleteDraft?: (id: string) => void;
   onTradeAll?: () => number;
+  tradingMode?: TradingMode;
+  onChangeTradingMode?: (mode: TradingMode) => void;
   onLearnStrategies?: () => void;
 }
 
@@ -102,6 +105,8 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
   onSaveDraft,
   onDeleteDraft,
   onTradeAll,
+  tradingMode = 'virtual',
+  onChangeTradingMode,
   onLearnStrategies,
 }) => {
   const [symbolMenuOpen, setSymbolMenuOpen] = useState(false);
@@ -463,7 +468,7 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
   const handleTradeAllClick = () => {
     if (activeLegs.length === 0 || !onTradeAll) return;
     const count = onTradeAll();
-    if (count > 0) {
+    if (tradingMode === 'virtual' && count > 0) {
       setTradeFlash(count);
       setLibraryTab('POSITIONS');
       window.setTimeout(() => setTradeFlash(null), 2000);
@@ -774,11 +779,41 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
             onChangeSymbol ? '' : 'rounded-t-lg'
           }`}
         >
-          <div className="flex items-baseline gap-2">
+          <div className="flex items-center gap-2">
             <h2 className="font-display text-xs font-bold uppercase tracking-wide text-slate-900">
               {symbol} Strategy
             </h2>
             <span className="text-[11px] text-slate-500">1 Lot = {lotSize}</span>
+            {onChangeTradingMode && (
+              <div
+                role="group"
+                aria-label="Strategy trading mode"
+                className="inline-flex items-center rounded border border-slate-200 bg-slate-100 p-0.5 text-[10px] font-bold"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeTradingMode('virtual')}
+                  className={`rounded px-1.5 py-0.5 transition-colors ${
+                    tradingMode === 'virtual'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  VIRTUAL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeTradingMode('live')}
+                  className={`rounded px-1.5 py-0.5 transition-colors ${
+                    tradingMode === 'live'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  LIVE
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1222,6 +1257,8 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
               className={`inline-flex flex-1 items-center justify-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap ${
                 tradeFlash !== null
                   ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : tradingMode === 'live'
+                  ? 'bg-rose-600 hover:bg-rose-700'
                   : 'bg-blue-600 hover:bg-blue-700'
               }`}
             >
@@ -1231,7 +1268,9 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
                   <span>Traded ({tradeFlash})</span>
                 </>
               ) : (
-                <span>Trade All</span>
+                <span>
+                  {tradingMode === 'live' ? 'Trade All (LIVE)' : 'Trade All'}
+                </span>
               )}
             </button>
 
@@ -1397,6 +1436,7 @@ export const StrategyBuilder: React.FC<StrategyBuilderProps> = ({
         <StrategyLibraryTabs
           activeTab={libraryTab}
           onChangeTab={setLibraryTab}
+          tradingMode={tradingMode}
           symbol={symbol}
           spot={spot}
           chain={chain}

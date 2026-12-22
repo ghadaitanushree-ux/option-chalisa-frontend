@@ -44,6 +44,7 @@ import {
 import { CustomScannerView } from './components/CustomScannerView';
 import { DarkScreenerHomeView } from './components/DarkScreenerHomeView';
 import { AuthModal, RegisteredAccountsModal } from './components/AuthModals';
+import { LiveOrderConfirmModal } from './components/LiveOrderConfirmModal';
 import {
   INITIAL_FUT_PRICE,
   INITIAL_INDIA_VIX,
@@ -75,6 +76,7 @@ import {
   StrategyPresetKey,
   TradeSide,
   TradeSubTool,
+  TradingMode,
   UserProfile,
 } from './types/options';
 import {
@@ -128,6 +130,7 @@ import {
   getBackendRateLimitRemainingMs,
   getDefaultBackendRestUrl,
   getStoredFeedConfig,
+  getStoredTradingMode,
   getStoredUpstoxLoggedOut,
   getStoredUpstoxSessionId,
   getStoredUpstoxToken,
@@ -137,12 +140,14 @@ import {
   logoutBackendSession,
   normalizeRestBaseUrl,
   noteBackendRateLimit,
+  placeLiveBrokerOrders,
   requestUpstoxLoginUrl,
   resolveActiveUpstoxSessionId,
   restoreBackendUpstoxSession,
   runWithInFlightDedupe,
   sanitizeWebSocketUrl,
   setStoredFeedConfig,
+  setStoredTradingMode,
   setStoredUpstoxLoggedOut,
   setStoredUpstoxSessionId,
   setStoredUpstoxToken,
@@ -229,12 +234,21 @@ export default function App() {
   const [isBasketOpen, setIsBasketOpen] = useState<boolean>(false);
   const [showChainInTrade, setShowChainInTrade] = useState<boolean>(false);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [tradingMode, setTradingMode] = useState<TradingMode>(() =>
+    getStoredTradingMode()
+  );
+  const [isLiveConfirmOpen, setIsLiveConfirmOpen] = useState<boolean>(false);
+  const [isPlacingLiveOrder, setIsPlacingLiveOrder] = useState<boolean>(false);
+  const [liveOrderError, setLiveOrderError] = useState<string | null>(null);
+  const [liveOrderIdempotencyKey, setLiveOrderIdempotencyKey] =
+    useState<string>('');
   const [draftPortfolios, setDraftPortfolios] = useState<DraftPortfolio[]>(() => [
     {
       id: 'draft-initial-1',
       name: 'NIFTY Weekly Range Iron Condor',
       symbol: 'NIFTY',
       createdAt: 'Today, 09:30',
+      mode: 'virtual',
       legs: createPresetStrategy(
         'IRON_CONDOR',
         generateInitialOptionChain(INITIAL_NIFTY_SPOT, INITIAL_NIFTY_EXPIRIES[0]),
@@ -2694,6 +2708,15 @@ export default function App() {
     });
   };
 
+  const handleChangeTradingMode = useCallback((nextMode: TradingMode) => {
+    setTradingMode(nextMode);
+    setStoredTradingMode(nextMode);
+    if (nextMode === 'virtual') {
+      setIsLiveConfirmOpen(false);
+      setLiveOrderError(null);
+    }
+  }, []);
+
   const handleExecutePaperTrade = useCallback((): number => {
     const active = legs.filter((l) => l.enabled);
     if (active.length === 0) return 0;
@@ -2716,11 +2739,131 @@ export default function App() {
       lots: leg.lots,
       price: leg.entryPrice,
       status: 'EXECUTED',
+      mode: 'virtual',
     }));
 
     setOrders((prev) => [...newOrders, ...prev]);
     return active.length;
   }, [legs]);
+
+  const handleTradeAllAction = useCallback((): number => {
+    const active = legs.filter((l) => l.enabled);
+    if (active.length === 0) return 0;
+
+    if (tradingMode === 'virtual') {
+      return handleExecutePaperTrade();
+    }
+
+    const freshKey =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `oc-live-${crypto.randomUUID()}`
+        : `oc-live-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    setLiveOrderIdempotencyKey(freshKey);
+    setLiveOrderError(null);
+    setIsLiveConfirmOpen(true);
+    return 0;
+  }, [legs, tradingMode, handleExecutePaperTrade]);
+
+  const handleConfirmLiveOrders = useCallback(
+    async ({
+      orderType,
+      product,
+    }: {
+      orderType: 'MARKET' | 'LIMIT';
+      product: 'I' | 'D';
+    }) => {
+      const active = legs.filter((l) => l.enabled);
+      if (active.length === 0 || isPlacingLiveOrder) return;
+
+      const idemKey =
+        liveOrderIdempotencyKey ||
+        `oc-live-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      setIsPlacingLiveOrder(true);
+      setLiveOrderError(null);
+
+      try {
+        const resp = await placeLiveBrokerOrders({
+          restUrl: feedConfig.restUrl,
+          explicitToken: upstoxToken || feedConfig.apiToken,
+          explicitSessionId: upstoxSessionId,
+          idempotencyKey: idemKey,
+          orderType,
+          product,
+          legs: active.map((leg) => ({
+            symbol: leg.symbol,
+            expiry: normalizeExpiryToIso(leg.expiry) || leg.expiry,
+            side: leg.side,
+            type: leg.type,
+            strike: leg.strike,
+            lots: leg.lots,
+            price: leg.entryPrice,
+          })),
+        });
+
+        if (!resp.ok) {
+          setLiveOrderError(
+            resp.error || 'Failed to place live broker order. Please retry carefully.'
+          );
+          return;
+        }
+
+        const nowTime = new Date().toLocaleTimeString('en-IN', {
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+
+        const returnedRecords: OrderRecord[] = (resp.results || []).map(
+          (item, idx) => ({
+            id: `live-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+            timestamp: item.timestamp || nowTime,
+            symbol: item.symbol,
+            expiry: item.expiry,
+            side: item.side,
+            type: item.type,
+            strike: item.strike,
+            lots: item.lots,
+            price: item.price,
+            status: item.status,
+            mode: 'live',
+            idempotencyKey: resp.idempotency_key || idemKey,
+            brokerOrderId: item.broker_order_id || undefined,
+            errorMessage: item.error_message || undefined,
+          })
+        );
+
+        if (returnedRecords.length > 0 && !resp.idempotent_replay) {
+          setOrders((prev) => [...returnedRecords, ...prev]);
+        }
+
+        if ((resp.failed_count || 0) > 0) {
+          const firstErr = returnedRecords.find((r) => r.errorMessage)?.errorMessage;
+          setLiveOrderError(
+            `Placed ${resp.placed_count || 0} live order(s), ${resp.failed_count} failed.${
+              firstErr ? ` ${firstErr}` : ''
+            }`
+          );
+          return;
+        }
+
+        setIsLiveConfirmOpen(false);
+        setLiveOrderError(null);
+        setActiveTab('ORDERS');
+      } finally {
+        setIsPlacingLiveOrder(false);
+      }
+    },
+    [
+      legs,
+      isPlacingLiveOrder,
+      liveOrderIdempotencyKey,
+      feedConfig.restUrl,
+      feedConfig.apiToken,
+      upstoxToken,
+      upstoxSessionId,
+    ]
+  );
 
   const handleAddCustomLeg = () => {
     const atmRow = chain.find((r) => r.strike === atmStrike) || chain[0];
@@ -2838,6 +2981,7 @@ export default function App() {
         name,
         symbol: cloned[0]?.symbol || symbol,
         createdAt: `Today, ${now}`,
+        mode: tradingMode,
         legs: cloned,
       },
       ...prev,
@@ -3038,6 +3182,8 @@ export default function App() {
           setIsAccountsModalOpen(true);
         }}
         onLogout={handleLogoutAll}
+        tradingMode={tradingMode}
+        onChangeTradingMode={handleChangeTradingMode}
       />
 
       {activeTab !== 'HOME' && !isSplitScrollStrategyBuilder && (
@@ -3360,7 +3506,9 @@ export default function App() {
                       onDeleteDraft={(id) =>
                         setDraftPortfolios((prev) => prev.filter((d) => d.id !== id))
                       }
-                      onTradeAll={handleExecutePaperTrade}
+                      onTradeAll={handleTradeAllAction}
+                      tradingMode={tradingMode}
+                      onChangeTradingMode={handleChangeTradingMode}
                       onLearnStrategies={() => setTradeSubTool('LEARN_STRATEGIES')}
                     />
                   </div>
@@ -3420,6 +3568,9 @@ export default function App() {
                     </div>
                   )}
                 </div>
+                <p className="shrink-0 text-center text-[11px] text-slate-500">
+                  Analytics &amp; charting tool only. F&amp;O trading involves market risk.
+                </p>
               </>
             )}
 
@@ -3470,6 +3621,7 @@ export default function App() {
                 selectedExpiry={selectedExpiry}
                 currentLegs={legs}
                 drafts={draftPortfolios}
+                tradingMode={tradingMode}
                 onSaveCurrentAsDraft={(name) => handleSaveDraft(name, legs)}
                 onCreateSampleDraft={handleCreateSampleDraft}
                 onLoadDraft={handleLoadStrategyIntoBuilder}
@@ -3732,6 +3884,8 @@ export default function App() {
         {activeTab === 'POSITIONS' && (
           <PositionsView
             legs={legs}
+            orders={orders}
+            tradingMode={tradingMode}
             activeSymbol={symbol}
             activeExpiryId={selectedExpiryId}
             chain={chain}
@@ -3750,6 +3904,7 @@ export default function App() {
         {activeTab === 'ORDERS' && (
           <OrdersView
             orders={orders}
+            tradingMode={tradingMode}
             activeSymbol={symbol}
             activeExpiryId={selectedExpiryId}
             chain={chain}
@@ -3815,7 +3970,7 @@ export default function App() {
               setTradeSubTool('STRATEGY_BUILDER');
               setActiveTab('TRADE');
             }}
-            onExecutePaperTrade={handleExecutePaperTrade}
+            onExecutePaperTrade={handleTradeAllAction}
             onGoOrders={() => {
               setIsBasketOpen(false);
               setActiveTab('ORDERS');
@@ -3973,6 +4128,25 @@ export default function App() {
         onToggleStatus={handleToggleAccountStatus}
         onDeleteAccount={handleDeleteAccountRecord}
         onOpenSignUp={() => setAuthModalMode('SIGNUP')}
+      />
+
+      <LiveOrderConfirmModal
+        isOpen={isLiveConfirmOpen}
+        symbol={symbol}
+        legs={legs}
+        metrics={strategyMetrics}
+        idempotencyKey={liveOrderIdempotencyKey}
+        upstoxConnected={upstoxConnected}
+        isSubmitting={isPlacingLiveOrder}
+        errorMessage={liveOrderError}
+        onCancel={() => {
+          if (!isPlacingLiveOrder) {
+            setIsLiveConfirmOpen(false);
+            setLiveOrderError(null);
+          }
+        }}
+        onConnectUpstox={() => void handleConnectUpstox()}
+        onConfirm={(opts) => void handleConfirmLiveOrders(opts)}
       />
     </div>
   );

@@ -1213,3 +1213,195 @@ export function runWithInFlightDedupe<T>(
   return promise;
 }
 
+// ============================================================================
+// Trading Mode Persistence & Live Broker Order API Client
+// ============================================================================
+
+export const TRADING_MODE_STORAGE_KEY = 'option_chalisa_trading_mode_v1';
+
+export function getStoredTradingMode(): 'virtual' | 'live' {
+  if (typeof window === 'undefined') return 'virtual';
+  try {
+    const raw = (window.localStorage.getItem(TRADING_MODE_STORAGE_KEY) || '')
+      .trim()
+      .toLowerCase();
+    return raw === 'live' ? 'live' : 'virtual';
+  } catch {
+    return 'virtual';
+  }
+}
+
+export function setStoredTradingMode(mode: 'virtual' | 'live'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(TRADING_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage quota / privacy errors
+  }
+}
+
+export interface LiveOrderLegPayload {
+  symbol: string;
+  expiry: string;
+  side: 'BUY' | 'SELL';
+  type: 'CE' | 'PE';
+  strike: number;
+  lots: number;
+  price: number;
+  quantity?: number;
+}
+
+export interface LiveOrderResultItem {
+  index: number;
+  mode: 'live';
+  symbol: string;
+  expiry: string;
+  side: 'BUY' | 'SELL';
+  type: 'CE' | 'PE';
+  strike: number;
+  lots: number;
+  quantity: number;
+  price: number;
+  status: 'EXECUTED' | 'OPEN' | 'PENDING' | 'REJECTED' | 'FAILED';
+  broker_order_id?: string | null;
+  error_message?: string | null;
+  timestamp: string;
+}
+
+export interface PlaceLiveOrdersResponse {
+  ok: boolean;
+  status?: number;
+  error?: string;
+  mode?: 'live';
+  idempotency_key?: string;
+  idempotent_replay?: boolean;
+  placed_count?: number;
+  failed_count?: number;
+  results?: LiveOrderResultItem[];
+}
+
+export async function placeLiveBrokerOrders(params: {
+  restUrl?: string;
+  explicitToken?: string;
+  explicitSessionId?: string;
+  idempotencyKey: string;
+  orderType: 'MARKET' | 'LIMIT';
+  product: 'I' | 'D';
+  legs: LiveOrderLegPayload[];
+}): Promise<PlaceLiveOrdersResponse> {
+  const cleanBase = normalizeRestBaseUrl(params.restUrl);
+  if (!cleanBase) {
+    return {
+      ok: false,
+      error:
+        'Backend REST API URL is not configured. Set it in Feed & WebSocket Settings before placing live orders.',
+    };
+  }
+  const cleanKey = params.idempotencyKey.trim();
+  if (!cleanKey || cleanKey.length < 8) {
+    return {
+      ok: false,
+      error: 'Invalid idempotency key for live order placement.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 25_000);
+  try {
+    const res = await fetch(`${cleanBase}/api/orders/place`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildBackendHeaders(
+        params.explicitToken,
+        {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': cleanKey,
+        },
+        params.explicitSessionId
+      ),
+      body: JSON.stringify({
+        mode: 'live',
+        idempotency_key: cleanKey,
+        order_type: params.orderType,
+        product: params.product,
+        legs: params.legs,
+      }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    let json: Record<string, unknown> = {};
+    try {
+      const parsed = await res.json();
+      if (parsed && typeof parsed === 'object') {
+        json = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // ignore non-JSON body
+    }
+
+    if (!res.ok) {
+      const detail = String(
+        json.detail || json.error || json.message || ''
+      ).trim();
+      if (res.status === 401) {
+        return {
+          ok: false,
+          status: 401,
+          error:
+            detail ||
+            'Upstox broker session expired or not connected. Please reconnect Upstox to place live orders.',
+        };
+      }
+      if (res.status === 409) {
+        return {
+          ok: false,
+          status: 409,
+          error:
+            detail ||
+            'Duplicate order request is already in progress. Please check your Orders tab.',
+        };
+      }
+      if (res.status === 429) {
+        return {
+          ok: false,
+          status: 429,
+          error:
+            detail ||
+            'Too many order requests. Please wait a moment and try again.',
+        };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        error:
+          detail ||
+          `Broker order API failed with HTTP ${res.status}. No duplicate order was sent.`,
+      };
+    }
+
+    return {
+      ok: true,
+      status: res.status,
+      mode: 'live',
+      idempotency_key: String(json.idempotency_key || cleanKey),
+      idempotent_replay: Boolean(json.idempotent_replay),
+      placed_count: Number(json.placed_count || 0),
+      failed_count: Number(json.failed_count || 0),
+      results: Array.isArray(json.results)
+        ? (json.results as LiveOrderResultItem[])
+        : [],
+    };
+  } catch (err) {
+    window.clearTimeout(timer);
+    return {
+      ok: false,
+      error:
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Live order request timed out. Check your broker order book before retrying.'
+          : 'Unable to reach backend order API. Verify your backend server is running.',
+    };
+  }
+}
+
+

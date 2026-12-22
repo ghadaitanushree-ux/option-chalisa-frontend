@@ -101,15 +101,20 @@ export const FooterBar: React.FC<FooterBarProps> = ({
           </button>
         </div>
 
-        {/* Right: Settings */}
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-        >
-          <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Settings</span>
-        </button>
+        {/* Right: Disclaimer & Settings */}
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="hidden xl:inline text-[11px] text-slate-400">
+            Analytics &amp; charting tool only. F&amp;O trading involves market risk.
+          </span>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Settings</span>
+          </button>
+        </div>
       </div>
     </footer>
   );
