@@ -297,6 +297,96 @@ export function computeExpiryPnlAtSpot(spot: number, legs: StrategyLeg[]): numbe
   return normalizeZero(total);
 }
 
+function hasMultipleExpiries(
+  activeLegs: StrategyLeg[],
+  defaultDte: number,
+  expiries?: ExpiryOption[],
+  nowTimestampMs: number = Date.now()
+): boolean {
+  if (activeLegs.length <= 1) return false;
+  const uniqueKeys = new Set<string>();
+  for (const leg of activeLegs) {
+    const match = expiries?.find(
+      (e) => e.id === leg.expiry || e.shortLabel === leg.expiry
+    );
+    const hasExactIso = /^\d{4}-\d{2}-\d{2}$/.test(leg.expiry);
+    if (match || hasExactIso) {
+      const resolvedMs = resolveLegExpiryTimestampMs(
+        leg,
+        defaultDte,
+        expiries,
+        nowTimestampMs
+      );
+      uniqueKeys.add(
+        Number.isFinite(resolvedMs)
+          ? String(resolvedMs)
+          : (leg.expiry || '').trim()
+      );
+    } else {
+      uniqueKeys.add((leg.expiry || '').trim());
+    }
+  }
+  return uniqueKeys.size > 1;
+}
+
+function buildFallbackExpiry(
+  defaultDte: number,
+  expiries?: ExpiryOption[]
+): ExpiryOption {
+  if (expiries && expiries.length > 0) {
+    return (
+      expiries.find((e) => e.daysToExpiry === defaultDte) ?? expiries[0]
+    );
+  }
+  return {
+    id: '',
+    label: '',
+    shortLabel: '',
+    daysToExpiry: Math.max(defaultDte, 0),
+    isMonthly: false,
+    ivMultiplier: 1,
+  };
+}
+
+function createExpiryPnlEvaluator(
+  activeLegs: StrategyLeg[],
+  chain: OptionChainRow[],
+  defaultDte: number,
+  expiries: ExpiryOption[] | undefined,
+  referenceSpot: number,
+  nowMs: number
+): {
+  isCalendar: boolean;
+  nearestExpiryMs: number;
+  evaluate: (s: number) => number;
+} {
+  const isCalendar = hasMultipleExpiries(activeLegs, defaultDte, expiries, nowMs);
+  const fallbackExpiry = buildFallbackExpiry(defaultDte, expiries);
+  const nearestExpiryMs = resolveNearestExpiryTimestampMs(
+    activeLegs,
+    fallbackExpiry,
+    expiries,
+    nowMs
+  );
+  const evaluate = isCalendar
+    ? (s: number) =>
+        computeTargetPnlAtSpot(
+          s,
+          activeLegs,
+          chain,
+          0,
+          defaultDte,
+          0,
+          expiries,
+          referenceSpot,
+          nearestExpiryMs,
+          nowMs
+        )
+    : (s: number) => computeExpiryPnlAtSpot(s, activeLegs);
+
+  return { isCalendar, nearestExpiryMs, evaluate };
+}
+
 function solveImpliedVolatilityMinutes(
   spot: number,
   strike: number,
@@ -475,9 +565,13 @@ function calculateProbabilityOfProfit(
   breakevens: number[],
   spot: number,
   daysToExpiry: number,
-  atmIvPercent: number
+  atmIvPercent: number,
+  pnlAtSpot?: (s: number) => number
 ): number {
   if (activeLegs.length === 0 || spot <= 0) return 0;
+
+  const evalPnl =
+    pnlAtSpot ?? ((s: number) => computeExpiryPnlAtSpot(s, activeLegs));
 
   const T = Math.max(daysToExpiry, 0.25) / 365;
   const sigma = Math.max(atmIvPercent / 100, 0.05);
@@ -504,7 +598,7 @@ function calculateProbabilityOfProfit(
         ? Math.max(low + 250, spot * 1.25)
         : (low + high) / 2;
 
-    if (computeExpiryPnlAtSpot(sampleSpot, activeLegs) > 0) {
+    if (evalPnl(sampleSpot) > 0) {
       totalProb += cdfAtSpot(high) - cdfAtSpot(low);
     }
   }
@@ -645,13 +739,22 @@ export function computeStrategyMetrics(
   const maxStrike = uniqueStrikes[uniqueStrikes.length - 1] ?? Math.max(spot, 100);
   const rightTailSpot = maxStrike + Math.max(10000, Math.round(maxStrike * 0.5));
 
+  const { isCalendar, evaluate: evaluateExpiryPnl } = createExpiryPnlEvaluator(
+    activeLegs,
+    chain,
+    daysToExpiry,
+    expiries,
+    spot,
+    nowMs
+  );
+
   // Build exact piecewise-linear vertices & dense payoff array across full range [0 .. rightTailSpot]
   const criticalSpots = Array.from(new Set([0, ...uniqueStrikes, rightTailSpot])).sort(
     (a, b) => a - b
   );
   const criticalPayoffs = criticalSpots.map((s) => ({
     spot: s,
-    pnl: computeExpiryPnlAtSpot(s, activeLegs),
+    pnl: evaluateExpiryPnl(s),
   }));
 
   const evalSpotsSet = new Set<number>(criticalSpots);
@@ -662,35 +765,68 @@ export function computeStrategyMetrics(
   for (let s = scanStart; s <= scanEnd; s += scanStep) {
     evalSpotsSet.add(s);
   }
+  if (isCalendar) {
+    // Include sparse tail points so curved calendar/diagonal wings and breakevens are captured accurately
+    const wingSteps = 24;
+    if (scanStart > 0) {
+      const leftStep = scanStart / wingSteps;
+      for (let i = 1; i < wingSteps; i++) {
+        evalSpotsSet.add(Number((i * leftStep).toFixed(2)));
+      }
+    }
+    if (rightTailSpot > scanEnd) {
+      const rightStep = (rightTailSpot - scanEnd) / wingSteps;
+      for (let i = 1; i < wingSteps; i++) {
+        evalSpotsSet.add(Number((scanEnd + i * rightStep).toFixed(2)));
+      }
+    }
+  }
   for (const st of uniqueStrikes) {
     if (st - 0.01 >= 0) evalSpotsSet.add(Number((st - 0.01).toFixed(2)));
     evalSpotsSet.add(st);
     evalSpotsSet.add(Number((st + 0.01).toFixed(2)));
   }
 
-  const evaluatedPayoffs = Array.from(evalSpotsSet)
-    .sort((a, b) => a - b)
-    .map((s) => computeExpiryPnlAtSpot(s, activeLegs));
+  const evaluatedSpots = Array.from(evalSpotsSet).sort((a, b) => a - b);
+  const evaluatedPayoffPoints = evaluatedSpots.map((s) => ({
+    spot: s,
+    pnl: evaluateExpiryPnl(s),
+  }));
+  const evaluatedPayoffs = evaluatedPayoffPoints.map((p) => p.pnl);
 
   const maxFiniteProfit = Math.max(...evaluatedPayoffs);
   const minFiniteLoss = Math.min(...evaluatedPayoffs);
 
-  const maxProfit: number | 'UNLIMITED' =
-    rightTailSlope > 0 ? 'UNLIMITED' : normalizeZero(maxFiniteProfit);
-  const maxLoss: number | 'UNLIMITED' =
-    rightTailSlope < 0 ? 'UNLIMITED' : normalizeZero(minFiniteLoss);
+  let isUnlimitedProfit = rightTailSlope > 0;
+  let isUnlimitedLoss = rightTailSlope < 0;
 
-  // Analytical zero-crossings derived directly from the critical payoff array
+  if (isCalendar) {
+    // Avoid falsely marking bounded calendar/diagonal spreads as UNLIMITED due to mismatched expiries
+    const tailDelta = Math.max(5000, Math.round(maxStrike * 0.25));
+    const tailPnlA = criticalPayoffs[criticalPayoffs.length - 1].pnl;
+    const tailPnlB = evaluateExpiryPnl(rightTailSpot + tailDelta);
+    const empiricalRightSlope = (tailPnlB - tailPnlA) / tailDelta;
+    isUnlimitedProfit = rightTailSlope > 0 && empiricalRightSlope > 0.05;
+    isUnlimitedLoss = rightTailSlope < 0 && empiricalRightSlope < -0.05;
+  }
+
+  const maxProfit: number | 'UNLIMITED' =
+    isUnlimitedProfit ? 'UNLIMITED' : normalizeZero(maxFiniteProfit);
+  const maxLoss: number | 'UNLIMITED' =
+    isUnlimitedLoss ? 'UNLIMITED' : normalizeZero(minFiniteLoss);
+
+  // Analytical zero-crossings derived directly from critical vertices (or dense bisection for calendar/diagonal curves)
   const EPS = 0.01;
   const breakevens: number[] = [];
-  for (let i = 0; i < criticalPayoffs.length - 1; i++) {
-    const x1 = criticalPayoffs[i].spot;
-    const y1 = criticalPayoffs[i].pnl;
-    const x2 = criticalPayoffs[i + 1].spot;
-    const y2 = criticalPayoffs[i + 1].pnl;
+  const breakevenSource = isCalendar ? evaluatedPayoffPoints : criticalPayoffs;
+  for (let i = 0; i < breakevenSource.length - 1; i++) {
+    const x1 = breakevenSource[i].spot;
+    const y1 = breakevenSource[i].pnl;
+    const x2 = breakevenSource[i + 1].spot;
+    const y2 = breakevenSource[i + 1].pnl;
 
     if (Math.abs(y1) <= EPS && x1 > 0) {
-      const prevY = i > 0 ? criticalPayoffs[i - 1].pnl : y1;
+      const prevY = i > 0 ? breakevenSource[i - 1].pnl : y1;
       const leavesZero = Math.abs(y2) > EPS || Math.abs(prevY) > EPS;
       if (leavesZero && !breakevens.some((b) => Math.abs(b - x1) < 0.5)) {
         breakevens.push(Number(x1.toFixed(2)));
@@ -699,7 +835,27 @@ export function computeStrategyMetrics(
     }
 
     if ((y1 < -EPS && y2 > EPS) || (y1 > EPS && y2 < -EPS)) {
-      const zeroX = x1 - (y1 * (x2 - x1)) / (y2 - y1);
+      let zeroX = x1 - (y1 * (x2 - x1)) / (y2 - y1);
+      if (isCalendar) {
+        let lo = x1;
+        let hi = x2;
+        let loY = y1;
+        for (let iter = 0; iter < 16; iter++) {
+          const mid = (lo + hi) / 2;
+          const midY = evaluateExpiryPnl(mid);
+          if (Math.abs(midY) <= EPS) {
+            zeroX = mid;
+            break;
+          }
+          if ((loY < 0 && midY < 0) || (loY > 0 && midY > 0)) {
+            lo = mid;
+            loY = midY;
+          } else {
+            hi = mid;
+          }
+          zeroX = (lo + hi) / 2;
+        }
+      }
       if (zeroX > 0 && !breakevens.some((b) => Math.abs(b - zeroX) < 0.5)) {
         breakevens.push(Number(zeroX.toFixed(2)));
       }
@@ -714,7 +870,8 @@ export function computeStrategyMetrics(
     breakevens,
     spot,
     Number.isFinite(minActiveDte) ? minActiveDte : daysToExpiry,
-    atmIV
+    atmIV,
+    evaluateExpiryPnl
   );
 
   const estimatedMargin = estimateStrategyMargin(
@@ -840,10 +997,19 @@ export function buildPayoffSeries(
   }
 
   const sortedSpots = Array.from(sampleSet).sort((a, b) => a - b);
+  const effectiveNowMs = nowTimestampMs ?? Date.now();
+  const { evaluate: evaluateExpiryPnl } = createExpiryPnlEvaluator(
+    activeLegs,
+    chain,
+    defaultDte,
+    expiries,
+    spot,
+    effectiveNowMs
+  );
 
   return sortedSpots.map((s) => ({
     spot: s,
-    expiryPnl: computeExpiryPnlAtSpot(s, activeLegs),
+    expiryPnl: evaluateExpiryPnl(s),
     targetPnl: computeTargetPnlAtSpot(
       s,
       activeLegs,
