@@ -8,8 +8,11 @@ import {
 } from '../types/options';
 import {
   MINUTES_PER_DAY,
+  VolatilityContext,
   blackScholesFromMinutes,
+  blackScholesRawFromMinutes,
   normCDF,
+  resolveTimeAdjustedIv,
 } from './blackScholes';
 import { getBuiltinInstrument } from '../data/fnoInstruments';
 
@@ -268,13 +271,6 @@ export function resolveNearestExpiryTimestampMs(
   return istDateTimeToEpochMs(targetIso, 15, 30);
 }
 
-/**
- * Exact Indian F&O Leg Expiry P&L at spot S:
- * - CE intrinsic = max(0, S - strike)
- * - PE intrinsic = max(0, strike - S)
- * - BUY  = (intrinsic - entryPrice) * (lots * lotSize)
- * - SELL = (entryPrice - intrinsic) * (lots * lotSize)
- */
 export function computeLegExpiryPnl(spot: number, leg: StrategyLeg): number {
   const qty = Math.max(0, leg.lots) * getLotSize(leg.symbol);
   const entry = Number.isFinite(leg.entryPrice) ? leg.entryPrice : 0;
@@ -348,13 +344,39 @@ function buildFallbackExpiry(
   };
 }
 
+function extractVolContextFromChain(chain: OptionChainRow[]): VolatilityContext {
+  if (chain.length === 0) return {};
+  const rowWithVix = chain.find(
+    (r) =>
+      typeof (r as OptionChainRow & { indiaVix?: number }).indiaVix === 'number' &&
+      Number.isFinite((r as OptionChainRow & { indiaVix?: number }).indiaVix)
+  ) as (OptionChainRow & { indiaVix?: number; ivp?: number }) | undefined;
+
+  const ivs = chain
+    .flatMap((r) => [r.call?.iv, r.put?.iv])
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 1);
+
+  let derivedIvp = rowWithVix?.ivp;
+  if (derivedIvp === undefined && ivs.length >= 4) {
+    const sorted = [...ivs].sort((a, b) => a - b);
+    const mid = sorted[Math.floor(sorted.length / 2)];
+    derivedIvp = Math.min(100, Math.max(0, ((mid - 10) / 20) * 100));
+  }
+
+  return {
+    indiaVix: rowWithVix?.indiaVix,
+    ivp: derivedIvp,
+  };
+}
+
 function createExpiryPnlEvaluator(
   activeLegs: StrategyLeg[],
   chain: OptionChainRow[],
   defaultDte: number,
   expiries: ExpiryOption[] | undefined,
   referenceSpot: number,
-  nowMs: number
+  nowMs: number,
+  volContext?: VolatilityContext
 ): {
   isCalendar: boolean;
   nearestExpiryMs: number;
@@ -368,20 +390,23 @@ function createExpiryPnlEvaluator(
     expiries,
     nowMs
   );
+  const effectiveVol = volContext ?? extractVolContextFromChain(chain);
   const evaluate = isCalendar
     ? (s: number) =>
-        computeTargetPnlAtSpot(
-          s,
-          activeLegs,
-          chain,
-          0,
-          defaultDte,
-          0,
-          expiries,
-          referenceSpot,
-          nearestExpiryMs,
-          nowMs
-        )
+      computeTargetPnlAtSpot(
+        s,
+        activeLegs,
+        chain,
+        0,
+        defaultDte,
+        0,
+        expiries,
+        referenceSpot,
+        nearestExpiryMs,
+        nowMs,
+        undefined,
+        effectiveVol
+      )
     : (s: number) => computeExpiryPnlAtSpot(s, activeLegs);
 
   return { isCalendar, nearestExpiryMs, evaluate };
@@ -395,12 +420,13 @@ function solveImpliedVolatilityMinutes(
   marketPrice: number,
   fallbackIv: number
 ): { iv: number; calibratedDirectly: boolean } {
-  const safeFallback = Number.isFinite(fallbackIv) && fallbackIv > 1 ? fallbackIv : 14.0;
+  const safeFallback =
+    Number.isFinite(fallbackIv) && fallbackIv > 1 ? fallbackIv : 14.0;
   if (spot <= 0 || strike <= 0 || minutesToExpiry <= 0 || marketPrice <= 0.05) {
     return { iv: safeFallback, calibratedDirectly: false };
   }
 
-  const minFloorPrice = blackScholesFromMinutes(
+  const minFloorPrice = blackScholesRawFromMinutes(
     spot,
     strike,
     minutesToExpiry,
@@ -414,7 +440,7 @@ function solveImpliedVolatilityMinutes(
 
   let low = 0.5;
   let high = 250;
-  const maxCeilPrice = blackScholesFromMinutes(
+  const maxCeilPrice = blackScholesRawFromMinutes(
     spot,
     strike,
     minutesToExpiry,
@@ -426,9 +452,9 @@ function solveImpliedVolatilityMinutes(
     return { iv: high, calibratedDirectly: false };
   }
 
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 28; i++) {
     const mid = (low + high) / 2;
-    const price = blackScholesFromMinutes(
+    const price = blackScholesRawFromMinutes(
       spot,
       strike,
       minutesToExpiry,
@@ -456,7 +482,8 @@ export function computeTargetPnlAtSpot(
   referenceSpot?: number,
   targetTimestampMs?: number,
   nowTimestampMs?: number,
-  strikeIvDeltaMap?: Record<string, number>
+  strikeIvDeltaMap?: Record<string, number>,
+  volContext?: VolatilityContext
 ): number {
   let total = 0;
   const rowMap = new Map<number, OptionChainRow>();
@@ -465,6 +492,7 @@ export function computeTargetPnlAtSpot(
   const refSpot =
     referenceSpot !== undefined && referenceSpot > 0 ? referenceSpot : spot;
   const effectiveNowMs = nowTimestampMs ?? Date.now();
+  const effectiveVol = volContext ?? extractVolContextFromChain(chain);
 
   for (const leg of legs) {
     if (!leg.enabled) continue;
@@ -493,8 +521,14 @@ export function computeTargetPnlAtSpot(
         expiries,
         effectiveNowMs
       );
-      totalMinutesToExpiry = Math.max((legExpiryMs - effectiveNowMs) / 60_000, 0);
-      remainingMinutes = Math.max((legExpiryMs - targetTimestampMs) / 60_000, 0);
+      totalMinutesToExpiry = Math.max(
+        (legExpiryMs - effectiveNowMs) / 60_000,
+        0
+      );
+      remainingMinutes = Math.max(
+        (legExpiryMs - targetTimestampMs) / 60_000,
+        0
+      );
     } else {
       const legDte = getLegDte(leg, defaultDte, expiries);
       const remainingDte = Math.max(legDte - Math.max(daysPassed, 0), 0);
@@ -521,7 +555,7 @@ export function computeTargetPnlAtSpot(
       );
       calibratedIV = solved.iv;
       if (!solved.calibratedDirectly) {
-        const bsAtRef = blackScholesFromMinutes(
+        const bsAtRef = blackScholesRawFromMinutes(
           refSpot,
           leg.strike,
           totalMinutesToExpiry,
@@ -531,20 +565,28 @@ export function computeTargetPnlAtSpot(
         ).price;
         const timeWeight = Math.min(remainingMinutes / totalMinutesToExpiry, 1);
         const dist = (spot - refSpot) / Math.max(refSpot * 0.04, 1);
-        residualOffset = (liveLtp - bsAtRef) * timeWeight * Math.exp(-dist * dist);
+        residualOffset =
+          (liveLtp - bsAtRef) * timeWeight * Math.exp(-dist * dist);
       }
     }
 
     const strikeKey = `${leg.expiry}::${leg.strike}`;
     const perStrikeDelta = strikeIvDeltaMap?.[strikeKey] ?? 0;
-    const effectiveIV = Math.max(calibratedIV + ivShiftPercent + perStrikeDelta, 1);
-    const bsTarget = blackScholesFromMinutes(
+    const effectiveIV = resolveTimeAdjustedIv({
+      baseIvPercent: calibratedIV,
+      minutesRemaining: remainingMinutes,
+      ivShiftPercent,
+      strikeIvDelta: perStrikeDelta,
+      volContext: effectiveVol,
+    });
+
+    const bsTarget = blackScholesRawFromMinutes(
       spot,
       leg.strike,
       remainingMinutes,
       effectiveIV,
       leg.type,
-      0
+      remainingMinutes >= 0.5 * MINUTES_PER_DAY ? 0.05 : 0
     ).price;
     const optionPrice = Math.max(0, bsTarget + residualOffset);
 
@@ -556,10 +598,6 @@ export function computeTargetPnlAtSpot(
   return normalizeZero(total);
 }
 
-/**
- * Computes closed-form Black-Scholes lognormal Probability of Profit (POP %)
- * by integrating probability mass across all profitable spot intervals between breakevens.
- */
 function calculateProbabilityOfProfit(
   activeLegs: StrategyLeg[],
   breakevens: number[],
@@ -606,9 +644,6 @@ function calculateProbabilityOfProfit(
   return Number(Math.max(0, Math.min(100, totalProb * 100)).toFixed(1));
 }
 
-/**
- * Estimates NSE SPAN + Exposure margin with hedged spread benefit.
- */
 export function estimateStrategyMargin(
   activeLegs: StrategyLeg[],
   spot: number,
@@ -619,7 +654,6 @@ export function estimateStrategyMargin(
 
   const hasShort = activeLegs.some((l) => l.side === 'SELL');
   if (!hasShort) {
-    // Pure option buying: margin equals net premium paid
     return Math.max(0, Number(netPremium.toFixed(2)));
   }
 
@@ -643,7 +677,6 @@ export function estimateStrategyMargin(
   const unhedgedShortLots = Math.max(shortLots - hedgedLots, 0);
 
   if (typeof maxLoss === 'number' && maxLoss <= 0 && unhedgedShortLots === 0) {
-    // Defined-risk spread/iron condor margin: max loss + small NSE SPAN buffer
     const definedMargin = Math.abs(maxLoss) + hedgedLots * 18500;
     return Math.round(definedMargin);
   }
@@ -658,7 +691,8 @@ export function computeStrategyMetrics(
   chain: OptionChainRow[],
   spot: number,
   daysToExpiry: number,
-  expiries?: ExpiryOption[]
+  expiries?: ExpiryOption[],
+  volContext?: VolatilityContext
 ): StrategyMetrics {
   const activeLegs = legs.filter((l) => l.enabled);
 
@@ -687,10 +721,10 @@ export function computeStrategyMetrics(
   const rowMap = new Map<number, OptionChainRow>();
   for (const r of chain) rowMap.set(r.strike, r);
 
-  // Net call tail slope as S -> Infinity (+qty for long CE, -qty for short CE)
   let rightTailSlope = 0;
   let minActiveDte = Infinity;
   const nowMs = Date.now();
+  const effectiveVol = volContext ?? extractVolContextFromChain(chain);
 
   for (const leg of activeLegs) {
     const qty = Math.max(0, leg.lots) * getLotSize(leg.symbol);
@@ -717,16 +751,22 @@ export function computeStrategyMetrics(
     const effectiveDte = effectiveMinutes / MINUTES_PER_DAY;
     if (effectiveDte < minActiveDte) minActiveDte = effectiveDte;
 
-    const greeks = blackScholesFromMinutes(
+    const effectiveLegIv = resolveTimeAdjustedIv({
+      baseIvPercent: iv,
+      minutesRemaining: effectiveMinutes,
+      volContext: effectiveVol,
+    });
+
+    const greeks = blackScholesRawFromMinutes(
       spot,
       leg.strike,
       effectiveMinutes,
-      iv,
+      effectiveLegIv,
       leg.type,
       0
     );
 
-    netDelta += sign * greeks.delta * leg.lots;
+    netDelta += sign * greeks.delta * qty;
     netTheta += sign * greeks.theta * qty;
     netVega += sign * greeks.vega * qty;
     netGamma += sign * greeks.gamma * qty;
@@ -745,10 +785,10 @@ export function computeStrategyMetrics(
     daysToExpiry,
     expiries,
     spot,
-    nowMs
+    nowMs,
+    effectiveVol
   );
 
-  // Build exact piecewise-linear vertices & dense payoff array across full range [0 .. rightTailSpot]
   const criticalSpots = Array.from(new Set([0, ...uniqueStrikes, rightTailSpot])).sort(
     (a, b) => a - b
   );
@@ -766,7 +806,6 @@ export function computeStrategyMetrics(
     evalSpotsSet.add(s);
   }
   if (isCalendar) {
-    // Include sparse tail points so curved calendar/diagonal wings and breakevens are captured accurately
     const wingSteps = 24;
     if (scanStart > 0) {
       const leftStep = scanStart / wingSteps;
@@ -801,7 +840,6 @@ export function computeStrategyMetrics(
   let isUnlimitedLoss = rightTailSlope < 0;
 
   if (isCalendar) {
-    // Avoid falsely marking bounded calendar/diagonal spreads as UNLIMITED due to mismatched expiries
     const tailDelta = Math.max(5000, Math.round(maxStrike * 0.25));
     const tailPnlA = criticalPayoffs[criticalPayoffs.length - 1].pnl;
     const tailPnlB = evaluateExpiryPnl(rightTailSpot + tailDelta);
@@ -815,7 +853,6 @@ export function computeStrategyMetrics(
   const maxLoss: number | 'UNLIMITED' =
     isUnlimitedLoss ? 'UNLIMITED' : normalizeZero(minFiniteLoss);
 
-  // Analytical zero-crossings derived directly from critical vertices (or dense bisection for calendar/diagonal curves)
   const EPS = 0.01;
   const breakevens: number[] = [];
   const breakevenSource = isCalendar ? evaluatedPayoffPoints : criticalPayoffs;
@@ -886,7 +923,11 @@ export function computeStrategyMetrics(
     riskRewardRatio = '∞ : 1';
   } else if (maxLoss === 'UNLIMITED') {
     riskRewardRatio = 'Unlimited Risk';
-  } else if (typeof maxProfit === 'number' && typeof maxLoss === 'number' && maxLoss < 0) {
+  } else if (
+    typeof maxProfit === 'number' &&
+    typeof maxLoss === 'number' &&
+    maxLoss < 0
+  ) {
     const ratio = maxProfit / Math.abs(maxLoss);
     riskRewardRatio = `1 : ${ratio.toFixed(2)}`;
   }
@@ -899,7 +940,7 @@ export function computeStrategyMetrics(
     netDelta: Number(netDelta.toFixed(2)),
     netTheta: Math.round(netTheta),
     netVega: Math.round(netVega),
-    netGamma: Number(netGamma.toFixed(3)),
+    netGamma: Number(netGamma.toFixed(4)),
     pop,
     estimatedMargin,
     riskRewardRatio,
@@ -919,7 +960,8 @@ export function buildPayoffSeries(
   targetTimestampMs?: number,
   nowTimestampMs?: number,
   targetSpot?: number,
-  strikeIvDeltaMap?: Record<string, number>
+  strikeIvDeltaMap?: Record<string, number>,
+  volContext?: VolatilityContext
 ): PayoffChartPoint[] {
   const activeLegs = legs.filter((l) => l.enabled);
   const center = spot > 0 ? spot : 25000;
@@ -934,7 +976,6 @@ export function buildPayoffSeries(
   let maxSpot =
     Math.ceil((center * (1 + rangePercent / 100)) / roundUnit) * roundUnit;
 
-  // Ensure every active strike vertex and nearby breakeven is encompassed inside the chart range
   if (activeLegs.length > 0) {
     const legStrikes = activeLegs.map((l) => l.strike);
     const minLegStrike = Math.min(...legStrikes);
@@ -963,7 +1004,10 @@ export function buildPayoffSeries(
 
   if (targetSpot !== undefined && Number.isFinite(targetSpot) && targetSpot > 0) {
     if (targetSpot < minSpot) {
-      minSpot = Math.max(0, Math.floor((targetSpot - roundUnit) / roundUnit) * roundUnit);
+      minSpot = Math.max(
+        0,
+        Math.floor((targetSpot - roundUnit) / roundUnit) * roundUnit
+      );
     }
     if (targetSpot > maxSpot) {
       maxSpot = Math.ceil((targetSpot + roundUnit) / roundUnit) * roundUnit;
@@ -985,11 +1029,9 @@ export function buildPayoffSeries(
     sampleSet.add(Number(targetSpot.toFixed(2)));
   }
 
-  // Always include every active strike price as an exact vertex for sharp spread corners
   for (const leg of activeLegs) {
     sampleSet.add(leg.strike);
   }
-  // Also include breakeven points within range for crisp zero-crossings
   for (const be of breakevens) {
     if (be >= minSpot && be <= maxSpot) {
       sampleSet.add(Number(be.toFixed(2)));
@@ -998,13 +1040,15 @@ export function buildPayoffSeries(
 
   const sortedSpots = Array.from(sampleSet).sort((a, b) => a - b);
   const effectiveNowMs = nowTimestampMs ?? Date.now();
+  const effectiveVol = volContext ?? extractVolContextFromChain(chain);
   const { evaluate: evaluateExpiryPnl } = createExpiryPnlEvaluator(
     activeLegs,
     chain,
     defaultDte,
     expiries,
     spot,
-    effectiveNowMs
+    effectiveNowMs,
+    effectiveVol
   );
 
   return sortedSpots.map((s) => ({
@@ -1021,7 +1065,8 @@ export function buildPayoffSeries(
       spot,
       targetTimestampMs,
       nowTimestampMs,
-      strikeIvDeltaMap
+      strikeIvDeltaMap,
+      effectiveVol
     ),
   }));
 }
