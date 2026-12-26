@@ -391,6 +391,10 @@ function createExpiryPnlEvaluator(
     nowMs
   );
   const effectiveVol = volContext ?? extractVolContextFromChain(chain);
+  const effectiveVolForExpiry: VolatilityContext = {
+    ...effectiveVol,
+    ivp: 50,
+  };
   const evaluate = isCalendar
     ? (s: number) =>
       computeTargetPnlAtSpot(
@@ -405,9 +409,10 @@ function createExpiryPnlEvaluator(
         nearestExpiryMs,
         nowMs,
         undefined,
-        effectiveVol
+        effectiveVolForExpiry
       )
     : (s: number) => computeExpiryPnlAtSpot(s, activeLegs);
+
 
   return { isCalendar, nearestExpiryMs, evaluate };
 }
