@@ -705,29 +705,29 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
       {variant === 'floating' && windowControls && (
         <div
           onMouseDown={windowControls.onStartDrag}
-          className={`flex h-9 shrink-0 items-center justify-between px-3.5 text-white select-none ${
+          className={`flex min-h-[44px] shrink-0 items-center justify-between gap-2 px-3 text-white select-none md:min-h-0 md:h-9 md:px-3.5 ${
             isDark ? 'bg-[#151a24] border-b border-slate-800' : 'bg-[#0B66E4]'
-          } ${windowControls.isMaximized ? 'cursor-default' : 'cursor-move'}`}
+          } ${windowControls.isMaximized ? 'cursor-default' : 'cursor-default md:cursor-move'}`}
         >
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-[#f97316]" />
-            <span className="text-[13px] font-bold tracking-wide">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-[#f97316]" />
+            <span className="truncate text-[13px] font-bold tracking-wide">
               OPTION CHALISA · {activePaneSummary}
             </span>
-            <span className="hidden text-[11px] font-medium text-white/75 sm:inline">
+            <span className="hidden shrink-0 text-[11px] font-medium text-white/75 sm:inline">
               · {activePane.timeframe} ·{' '}
               {layoutMode === '1' ? 'Single' : `${layoutMode}-Split`}
             </span>
             {liveStatus === 'CONNECTED' && (
               <span
                 title="Live Upstox / Backend WebSocket Connected"
-                className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
               />
             )}
           </div>
 
           <div
-            className="flex items-center gap-1"
+            className="flex shrink-0 items-center gap-1"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <button
@@ -735,7 +735,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
               onClick={windowControls.onMinimize}
               title="Minimize chart window"
               aria-label="Minimize chart window"
-              className="flex h-6 w-6 items-center justify-center rounded text-white/90 transition-colors hover:bg-white/15 hover:text-white"
+              className="hidden h-8 w-8 items-center justify-center rounded text-white/90 transition-colors hover:bg-white/15 hover:text-white md:flex md:h-6 md:w-6"
             >
               <Minus className="h-4 w-4" />
             </button>
@@ -748,7 +748,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
                   ? 'Restore chart window'
                   : 'Maximize chart window'
               }
-              className="flex h-6 w-6 items-center justify-center rounded text-white/90 transition-colors hover:bg-white/15 hover:text-white"
+              className="hidden h-8 w-8 items-center justify-center rounded text-white/90 transition-colors hover:bg-white/15 hover:text-white md:flex md:h-6 md:w-6"
             >
               {windowControls.isMaximized ? (
                 <Minimize2 className="h-3.5 w-3.5" />
@@ -761,7 +761,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
               onClick={windowControls.onClose}
               title="Close chart window"
               aria-label="Close chart window"
-              className="flex h-6 w-6 items-center justify-center rounded text-white/90 transition-colors hover:bg-rose-600 hover:text-white"
+              className="flex h-9 w-9 items-center justify-center rounded text-white/90 transition-colors hover:bg-rose-600 hover:text-white md:h-6 md:w-6"
             >
               <X className="h-4 w-4" />
             </button>
@@ -769,25 +769,25 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         </div>
       )}
 
-      {/* Angel One TradeOne-Style Terminal Top Bar */}
+      {/* Angel One TradeOne-Style Terminal Top Bar (horizontally scrollable on mobile) */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs ${
+        className={`flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-x-auto whitespace-nowrap border-b px-2.5 py-1.5 text-xs md:flex-wrap md:overflow-visible md:whitespace-normal md:px-3 ${
           isDark
             ? 'border-slate-800 bg-[#11151d] text-slate-200'
             : 'border-slate-200 bg-white text-slate-800'
         }`}
       >
         {/* Left: Active Pane Timeframe Controls, Indicators (fx), OI Profile */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-bold text-[#f97316]">
+        <div className="flex shrink-0 flex-nowrap items-center gap-2 md:flex-wrap">
+          <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-[#f97316] whitespace-nowrap">
               {activePaneSummary}
             </span>
             <span className="text-slate-400">·</span>
             <div
               role="group"
               aria-label="Top toolbar timeframes"
-              className={`flex items-center gap-0.5 rounded border p-0.5 ${
+              className={`flex shrink-0 items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded border p-0.5 ${
                 isDark
                   ? 'border-slate-700 bg-[#0d1117]'
                   : 'border-slate-200 bg-slate-100'
@@ -801,7 +801,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => handleSelectTopTimeframe(tf)}
-                    className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-bold transition-colors ${
+                    className={`min-h-[34px] shrink-0 rounded px-2 py-0.5 font-mono text-xs font-bold transition-colors md:min-h-0 md:px-1.5 md:text-[11px] ${
                       active
                         ? 'bg-[#f97316] text-white shadow-2xs'
                         : isDark
@@ -831,7 +831,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
             type="button"
             onClick={() => setIsIndicatorsOpen(true)}
             title="Manage Indicators (EMA, SMA, VWAP, Bollinger Bands, RSI, Volume, OI Profile)"
-            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap md:min-h-0 ${
               isDark
                 ? 'border-slate-700 bg-[#1e2532] text-slate-100 hover:border-[#f97316] hover:text-[#fb923c]'
                 : 'border-slate-300 bg-white text-slate-800 hover:border-[#f97316] hover:bg-orange-50 hover:text-[#ea580c]'
@@ -845,7 +845,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
           </button>
 
           <label
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap md:min-h-0 ${
               activePane.showOiProfile
                 ? isDark
                   ? 'border-[#f97316]/50 bg-[#f97316]/15 text-[#fdba74]'
@@ -875,7 +875,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
             aria-pressed={isMarketBiasOpen}
             aria-expanded={isMarketBiasOpen}
             title="Open One Glance Market Bias (Top 15 Heavyweight Contribution Line + 5m/10m/15m/1H OI & IV Histograms)"
-            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 md:min-h-0 ${
               isMarketBiasOpen
                 ? 'border-[#f97316] bg-[#f97316] text-white shadow-2xs'
                 : isDark
@@ -924,7 +924,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
         </div>
 
         {/* Right: 1/2/3/4 Split Layout Switcher, Theme Toggle, IST Clock */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-nowrap items-center gap-2 md:flex-wrap">
           <div
             role="group"
             aria-label="Multi-chart layout switcher"
@@ -1006,12 +1006,16 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
       </div>
 
       {/* Main Workspace: Left Vertical Drawing Rail + Multi-Pane Chart Grid + Optional Market Bias Sub-View */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         <div
           className={
             isMarketBiasOpen && isMarketBiasExpanded
               ? 'hidden'
-              : 'flex min-h-0 min-w-0 flex-1'
+              : `flex min-w-0 flex-1 ${
+                  isMarketBiasOpen
+                    ? 'min-h-[380px] sm:min-h-[440px] lg:min-h-0'
+                    : 'min-h-[360px] lg:min-h-0'
+                }`
           }
         >
           <DrawingToolbar
@@ -1116,7 +1120,7 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
       {/* Bottom Fullscreen Preference Bar */}
       {variant === 'floating' && windowControls && showFullscreenNotice && (
         <div
-          className={`flex shrink-0 items-center justify-between border-t px-3.5 py-1 text-[11px] ${
+          className={`hidden shrink-0 items-center justify-between border-t px-3.5 py-1 text-[11px] md:flex ${
             isDark
               ? 'border-slate-800 bg-[#11151d] text-slate-400'
               : 'border-slate-200 bg-slate-50/80 text-slate-600'

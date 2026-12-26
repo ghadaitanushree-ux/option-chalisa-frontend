@@ -8,11 +8,19 @@
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   }
 
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: hidden;
+    -webkit-text-size-adjust: 100%;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #090d16;
     color: #f1f5f9;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    overscroll-behavior-x: none;
   }
 
   h1, h2, h3, .font-display {
@@ -22,6 +30,20 @@
   .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Avoid iOS Safari auto-zoom on form controls & improve touch scroll momentum */
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
+
+  .overflow-x-auto,
+  .overflow-auto {
+    -webkit-overflow-scrolling: touch;
   }
 }
 

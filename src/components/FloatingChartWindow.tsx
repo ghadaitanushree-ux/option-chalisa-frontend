@@ -80,6 +80,9 @@ export const FloatingChartWindow: React.FC<FloatingChartWindowProps> = ({
     x: 0,
     y: 0,
   });
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
   const dragStartRef = useRef<{
     mouseX: number;
     mouseY: number;
@@ -88,10 +91,16 @@ export const FloatingChartWindow: React.FC<FloatingChartWindowProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    if (isMaximized || !isOpen) {
+    const handleResize = () => setIsDesktop(window.innerWidth >= 768);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  useEffect(() => {
+    if (isMaximized || !isOpen || !isDesktop) {
       setDragOffset({ x: 0, y: 0 });
     }
-  }, [isMaximized, isOpen]);
+  }, [isMaximized, isOpen, isDesktop]);
 
   useEffect(() => {
     if (!isOpen || isMinimized) return;
@@ -105,7 +114,7 @@ export const FloatingChartWindow: React.FC<FloatingChartWindowProps> = ({
   }, [isOpen, isMinimized, onClose]);
 
   const handleStartDrag = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (isMaximized) return;
+    if (isMaximized || !isDesktop) return;
     e.preventDefault();
     dragStartRef.current = {
       mouseX: e.clientX,
@@ -147,36 +156,38 @@ export const FloatingChartWindow: React.FC<FloatingChartWindowProps> = ({
   // Docked Minimized Floating Pill (bottom-left, clear of BasketDrawer and FooterBar)
   if (isMinimized) {
     return (
-      <div className="fixed bottom-14 left-4 z-40 flex items-center gap-2 rounded-md border border-blue-500 bg-[#0B66E4] px-3 py-1.5 text-white shadow-xl">
+      <div className="fixed bottom-14 left-3 right-3 z-40 flex items-center justify-between gap-2 rounded-md border border-blue-500 bg-[#0B66E4] px-3 py-2 text-white shadow-xl sm:left-4 sm:right-auto sm:justify-start sm:py-1.5">
         <button
           type="button"
           onClick={onRestore}
-          className="flex items-center gap-2 text-left hover:text-blue-100"
+          className="flex min-w-0 items-center gap-2 text-left hover:text-blue-100"
         >
-          <CandlestickChart className="h-4 w-4 text-white" />
-          <span className="text-xs font-bold">{targetTitle}</span>
-          <span className="font-mono text-xs text-blue-100">
+          <CandlestickChart className="h-4 w-4 shrink-0 text-white" />
+          <span className="truncate text-xs font-bold">{targetTitle}</span>
+          <span className="shrink-0 font-mono text-xs text-blue-100">
             {spot.toFixed(2)}
           </span>
         </button>
-        <button
-          type="button"
-          onClick={onRestore}
-          title="Restore Chart Window"
-          aria-label="Restore Chart Window"
-          className="rounded p-1 text-white/85 hover:bg-white/15 hover:text-white"
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          title="Close Chart Window"
-          aria-label="Close Chart Window"
-          className="rounded p-1 text-white/85 hover:bg-rose-600 hover:text-white"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={onRestore}
+            title="Restore Chart Window"
+            aria-label="Restore Chart Window"
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1 text-white/85 hover:bg-white/15 hover:text-white sm:min-h-0 sm:min-w-0"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close Chart Window"
+            aria-label="Close Chart Window"
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1 text-white/85 hover:bg-rose-600 hover:text-white sm:min-h-0 sm:min-w-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     );
   }
@@ -187,22 +198,22 @@ export const FloatingChartWindow: React.FC<FloatingChartWindowProps> = ({
     <div
       role="region"
       aria-label="Floating TradingView Chart Window"
-      className={`pointer-events-none fixed inset-x-0 z-40 flex justify-center px-2 sm:px-4 ${
+      className={`fixed inset-0 z-50 flex h-[100dvh] w-full flex-col p-0 md:pointer-events-none md:inset-x-0 md:z-40 md:h-auto md:flex-row md:justify-center md:px-4 ${
         isMaximized
-          ? 'top-[54px] bottom-[44px] items-stretch py-1'
-          : 'top-[104px] bottom-[48px] items-center'
+          ? 'md:top-[54px] md:bottom-[44px] md:items-stretch md:py-1'
+          : 'md:top-[104px] md:bottom-[48px] md:items-center'
       }`}
     >
       <div
         style={
-          isMaximized
+          isMaximized || !isDesktop
             ? undefined
             : { transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)` }
         }
-        className={`pointer-events-auto flex flex-col overflow-hidden rounded-md border border-slate-300 bg-white shadow-[0_18px_48px_rgba(15,23,42,0.22)] transition-[width,height] duration-150 ${
+        className={`pointer-events-auto flex h-[100dvh] w-full flex-col overflow-hidden rounded-none border-0 bg-white shadow-[0_18px_48px_rgba(15,23,42,0.22)] transition-[width,height] duration-150 md:rounded-md md:border md:border-slate-300 ${
           isMaximized
-            ? 'h-full w-full'
-            : 'h-[min(700px,100%)] w-[min(1260px,96vw)]'
+            ? 'md:h-full md:w-full'
+            : 'md:h-[min(700px,100%)] md:w-[min(1260px,96vw)]'
         }`}
       >
         <ErrorBoundary title="Floating Chart Error" onReset={onClose}>

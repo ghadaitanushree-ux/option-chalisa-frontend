@@ -3145,7 +3145,7 @@ export default function App() {
   return (
     <div
       id="top"
-      className={`flex min-h-screen flex-col bg-[#090D16] text-slate-100 ${
+      className={`flex min-h-screen w-full max-w-full flex-col overflow-x-hidden bg-[#090D16] text-slate-100 ${
         isSplitScrollStrategyBuilder ? 'xl:h-screen xl:overflow-hidden' : ''
       }`}
     >

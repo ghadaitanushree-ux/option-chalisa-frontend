@@ -331,10 +331,10 @@ export const MarketBiasPanel: React.FC<MarketBiasPanelProps> = ({
   return (
     <aside
       aria-label="One Glance Market Bias View"
-      className={`flex min-h-0 flex-col border-l transition-colors ${
+      className={`flex flex-col transition-colors ${
         isExpanded
-          ? 'w-full flex-1 border-l-0'
-          : 'absolute inset-0 z-30 lg:static lg:z-auto lg:w-[520px] xl:w-[580px] shrink-0'
+          ? 'min-h-0 w-full flex-1 border-l-0'
+          : 'relative w-full min-h-[420px] shrink-0 border-t lg:min-h-0 lg:w-[520px] lg:border-t-0 lg:border-l xl:w-[580px]'
       } ${
         isDark
           ? 'border-slate-800 bg-[#0d1117] text-slate-100'
@@ -1544,8 +1544,8 @@ export const MarketBiasPanel: React.FC<MarketBiasPanelProps> = ({
           </button>
 
           {showAllConstituents && (
-            <div className="overflow-x-auto border-t border-slate-500/15">
-              <table className="w-full text-[11px]">
+            <div className="-mx-2 overflow-x-auto border-t border-slate-500/15 px-2 sm:mx-0 sm:px-0">
+              <table className="w-full min-w-[440px] text-[11px]">
                 <thead>
                   <tr
                     className={`border-b text-[10px] ${

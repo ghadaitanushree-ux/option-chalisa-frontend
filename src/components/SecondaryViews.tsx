@@ -336,7 +336,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                     : addableOptions[0].symbol
                 }
                 onChange={(e) => setAddCode(e.target.value)}
-                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                className="min-h-[40px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-800 sm:min-h-0 sm:px-2 sm:py-1 sm:text-xs"
               >
                 {addableOptions.map((inst) => (
                   <option key={inst.symbol} value={inst.symbol}>
@@ -347,7 +347,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
               <button
                 type="button"
                 onClick={handleAddSymbol}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="inline-flex min-h-[40px] items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 sm:min-h-0 sm:px-2.5 sm:py-1"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>Track</span>
@@ -359,7 +359,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
             <button
               type="button"
               onClick={handleTriggerRefresh}
-              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 sm:min-h-0 sm:px-2.5 sm:py-1"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
               <span>Sync Quotes</span>
@@ -368,16 +368,16 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
         </div>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-xs">
+      <div className="-mx-2 overflow-x-auto px-2 sm:mx-0 sm:px-0">
+        <table className="w-full min-w-[600px] border-collapse text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
-              <th className="px-4 py-2.5 text-left font-semibold">Symbol</th>
-              <th className="px-4 py-2.5 text-right font-semibold">Spot Price</th>
-              <th className="px-4 py-2.5 text-right font-semibold">Change</th>
-              <th className="px-4 py-2.5 text-right font-semibold">ATM IV</th>
-              <th className="px-4 py-2.5 text-right font-semibold">PCR</th>
-              <th className="px-4 py-2.5 text-right font-semibold">Action</th>
+              <th className="px-2.5 py-2 text-left font-semibold sm:px-4 sm:py-2.5">Symbol</th>
+              <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Spot Price</th>
+              <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Change</th>
+              <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">ATM IV</th>
+              <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">PCR</th>
+              <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200/80 font-mono">
@@ -388,7 +388,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                   key={item.code}
                   className={`hover:bg-slate-50 ${item.isActive ? 'bg-blue-50/35' : ''}`}
                 >
-                  <td className="px-4 py-3 font-sans">
+                  <td className="px-2.5 py-2.5 font-sans sm:px-4 sm:py-3">
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-slate-900">{item.name}</span>
                       {item.isActive && (
@@ -402,11 +402,11 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                     </div>
                     <div className="text-[11px] text-slate-500">{item.code}</div>
                   </td>
-                  <td className="px-4 py-3 text-right font-semibold text-slate-900">
+                  <td className="px-2.5 py-2.5 text-right font-semibold text-slate-900 sm:px-4 sm:py-3">
                     {formatNiftyPrice(item.ltp)}
                   </td>
                   <td
-                    className={`px-4 py-3 text-right font-semibold ${
+                    className={`px-2.5 py-2.5 text-right font-semibold whitespace-nowrap sm:px-4 sm:py-3 ${
                       isPos ? 'text-emerald-600' : 'text-rose-600'
                     }`}
                   >
@@ -414,19 +414,19 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                     {item.chg.toFixed(2)} ({isPos ? '+' : ''}
                     {item.chgPct.toFixed(2)}%)
                   </td>
-                  <td className="px-4 py-3 text-right text-slate-700">
+                  <td className="px-2.5 py-2.5 text-right text-slate-700 sm:px-4 sm:py-3">
                     {item.iv.toFixed(2)}%
                   </td>
-                  <td className="px-4 py-3 text-right text-slate-700">
+                  <td className="px-2.5 py-2.5 text-right text-slate-700 sm:px-4 sm:py-3">
                     {item.pcr > 0 ? item.pcr.toFixed(2) : '—'}
                   </td>
-                  <td className="px-4 py-3 text-right font-sans">
+                  <td className="px-2.5 py-2.5 text-right font-sans sm:px-4 sm:py-3">
                     <div className="inline-flex items-center gap-1.5">
                       {item.code !== 'INDIAVIX' && (
                         <button
                           type="button"
                           onClick={() => onSelectSymbol(item.code)}
-                          className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                          className="min-h-[36px] rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100 whitespace-nowrap sm:min-h-0"
                         >
                           Open Chain
                         </button>
@@ -438,7 +438,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                             setTrackedCodes((prev) => prev.filter((c) => c !== item.code))
                           }
                           aria-label={`Remove ${item.code} from watchlist`}
-                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 sm:min-h-0 sm:min-w-0"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -629,7 +629,7 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                 key={m}
                 type="button"
                 onClick={() => setModeFilter(m)}
-                className={`rounded px-2.5 py-1 transition-colors ${
+                className={`min-h-[38px] rounded px-2.5 py-1 transition-colors sm:min-h-0 ${
                   modeFilter === m
                     ? m === 'live'
                       ? 'bg-rose-600 text-white'
@@ -674,7 +674,7 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
             <button
               type="button"
               onClick={onRefresh}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-0"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span>Sync LTP</span>
@@ -683,7 +683,7 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
           <button
             type="button"
             onClick={onGoAnalyse}
-            className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+            className="min-h-[40px] rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 sm:min-h-0"
           >
             Analyse Payoff
           </button>
@@ -717,24 +717,24 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
             positions yet. Execute trades from Strategy Builder to track them here.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
+          <div className="-mx-2 overflow-x-auto px-2 sm:mx-0 sm:px-0">
+            <table className="w-full min-w-[660px] border-collapse text-xs">
               <thead className="border-y border-slate-200 bg-slate-50/70 text-slate-500">
                 <tr>
-                  <th className="px-4 py-2 text-left font-semibold">Mode</th>
-                  <th className="px-4 py-2 text-left font-semibold">Contract</th>
-                  <th className="px-4 py-2 text-center font-semibold">Side</th>
-                  <th className="px-4 py-2 text-right font-semibold">Qty</th>
-                  <th className="px-4 py-2 text-right font-semibold">Avg Price</th>
-                  <th className="px-4 py-2 text-right font-semibold">Live LTP</th>
-                  <th className="px-4 py-2 text-right font-semibold">Unrealized MTM</th>
+                  <th className="px-2.5 py-2 text-left font-semibold sm:px-4">Mode</th>
+                  <th className="px-2.5 py-2 text-left font-semibold sm:px-4">Contract</th>
+                  <th className="px-2.5 py-2 text-center font-semibold sm:px-4">Side</th>
+                  <th className="px-2.5 py-2 text-right font-semibold sm:px-4">Qty</th>
+                  <th className="px-2.5 py-2 text-right font-semibold sm:px-4">Avg Price</th>
+                  <th className="px-2.5 py-2 text-right font-semibold sm:px-4">Live LTP</th>
+                  <th className="px-2.5 py-2 text-right font-semibold sm:px-4">Unrealized MTM</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 font-mono">
                 {modeOrderSummary.filteredOrders.map(
                   ({ ord, ordMode, ltp, isLiveMatched, qty, mtm }) => (
                     <tr key={ord.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-2 font-sans">
+                      <td className="px-2.5 py-2 font-sans sm:px-4">
                         <span
                           className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
                             ordMode === 'live'
@@ -745,7 +745,7 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                           {ordMode}
                         </span>
                       </td>
-                      <td className="px-4 py-2 font-sans">
+                      <td className="px-2.5 py-2 font-sans sm:px-4">
                         <div className="flex items-center gap-2 font-semibold text-slate-900">
                           <span>
                             {ord.symbol} {ord.strike} {ord.type}
@@ -762,7 +762,7 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-2 text-center font-sans">
+                      <td className="px-2.5 py-2 text-center font-sans sm:px-4">
                         <span
                           className={`rounded px-2 py-0.5 text-[11px] font-bold ${
                             ord.side === 'BUY'
@@ -773,13 +773,13 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                           {ord.side}
                         </span>
                       </td>
-                      <td className="px-4 py-2 text-right text-slate-700">
+                      <td className="px-2.5 py-2 text-right text-slate-700 sm:px-4">
                         {ord.side === 'SELL' ? `-${qty}` : `+${qty}`}
                       </td>
-                      <td className="px-4 py-2 text-right text-slate-700">
+                      <td className="px-2.5 py-2 text-right text-slate-700 sm:px-4">
                         ₹{ord.price.toFixed(2)}
                       </td>
-                      <td className="px-4 py-2 text-right font-semibold text-slate-900">
+                      <td className="px-2.5 py-2 text-right font-semibold text-slate-900 sm:px-4">
                         <span>₹{ltp.toFixed(2)}</span>
                         <span
                           className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[9px] font-bold ${
@@ -792,7 +792,7 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                         </span>
                       </td>
                       <td
-                        className={`px-4 py-2 text-right font-bold ${
+                        className={`px-2.5 py-2 text-right font-bold sm:px-4 ${
                           mtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
                         }`}
                       >
@@ -818,23 +818,23 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
           No open builder legs. Add legs from the Option Chain to simulate payoff &amp; MTM.
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-xs">
+        <div className="-mx-2 overflow-x-auto px-2 sm:mx-0 sm:px-0">
+          <table className="w-full min-w-[600px] border-collapse text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
               <tr>
-                <th className="px-4 py-2.5 text-left font-semibold">Contract</th>
-                <th className="px-4 py-2.5 text-center font-semibold">Side</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Qty</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Avg Price</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Live LTP</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Unrealized MTM</th>
+                <th className="px-2.5 py-2 text-left font-semibold sm:px-4 sm:py-2.5">Contract</th>
+                <th className="px-2.5 py-2 text-center font-semibold sm:px-4 sm:py-2.5">Side</th>
+                <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Qty</th>
+                <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Avg Price</th>
+                <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Live LTP</th>
+                <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Unrealized MTM</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 font-mono">
               {enrichedLegs.rows.map(
                 ({ leg, ltp, isLiveMatched, qty, mtm, underlyingSpot }) => (
                   <tr key={leg.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-2.5 font-sans">
+                    <td className="px-2.5 py-2 font-sans sm:px-4 sm:py-2.5">
                       <div className="flex items-center gap-2 font-semibold text-slate-900">
                         <span>
                           {leg.symbol} {leg.strike} {leg.type}
@@ -849,7 +849,7 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-2.5 text-center font-sans">
+                    <td className="px-2.5 py-2 text-center font-sans sm:px-4 sm:py-2.5">
                       <span
                         className={`rounded px-2 py-0.5 text-[11px] font-bold ${
                           leg.side === 'BUY'
@@ -860,13 +860,13 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                         {leg.side}
                       </span>
                     </td>
-                    <td className="px-4 py-2.5 text-right text-slate-700">
+                    <td className="px-2.5 py-2 text-right text-slate-700 sm:px-4 sm:py-2.5">
                       {leg.side === 'SELL' ? `-${qty}` : `+${qty}`}
                     </td>
-                    <td className="px-4 py-2.5 text-right text-slate-700">
+                    <td className="px-2.5 py-2 text-right text-slate-700 sm:px-4 sm:py-2.5">
                       ₹{leg.entryPrice.toFixed(2)}
                     </td>
-                    <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
+                    <td className="px-2.5 py-2 text-right font-semibold text-slate-900 sm:px-4 sm:py-2.5">
                       <span>₹{ltp.toFixed(2)}</span>
                       <span
                         className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[9px] font-bold ${
@@ -879,7 +879,7 @@ export const PositionsView: React.FC<PositionsViewProps> = ({
                       </span>
                     </td>
                     <td
-                      className={`px-4 py-2.5 text-right font-bold ${
+                      className={`px-2.5 py-2 text-right font-bold sm:px-4 sm:py-2.5 ${
                         mtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
                       }`}
                     >
@@ -1019,7 +1019,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 key={m}
                 type="button"
                 onClick={() => setModeFilter(m)}
-                className={`rounded px-2.5 py-1 transition-colors ${
+                className={`min-h-[38px] rounded px-2.5 py-1 transition-colors sm:min-h-0 ${
                   modeFilter === m
                     ? m === 'live'
                       ? 'bg-rose-600 text-white'
@@ -1064,7 +1064,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             <button
               type="button"
               onClick={onRefresh}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-0"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span>Sync LTP</span>
@@ -1074,7 +1074,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             <button
               type="button"
               onClick={onClearOrders}
-              className="text-xs font-semibold text-rose-600 hover:underline"
+              className="inline-flex min-h-[40px] items-center px-2 text-xs font-semibold text-rose-600 hover:underline sm:min-h-0 sm:px-0"
             >
               Clear Log
             </button>
@@ -1088,19 +1088,19 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           this session yet.
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-xs">
+        <div className="-mx-2 overflow-x-auto px-2 sm:mx-0 sm:px-0">
+          <table className="w-full min-w-[780px] border-collapse text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
               <tr>
-                <th className="px-4 py-2.5 text-left font-semibold">Time</th>
-                <th className="px-4 py-2.5 text-left font-semibold">Mode</th>
-                <th className="px-4 py-2.5 text-left font-semibold">Instrument</th>
-                <th className="px-4 py-2.5 text-center font-semibold">Side</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Lots (Qty)</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Exec Price</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Live LTP</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Live MTM</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Status</th>
+                <th className="px-2.5 py-2 text-left font-semibold sm:px-4 sm:py-2.5">Time</th>
+                <th className="px-2.5 py-2 text-left font-semibold sm:px-4 sm:py-2.5">Mode</th>
+                <th className="px-2.5 py-2 text-left font-semibold sm:px-4 sm:py-2.5">Instrument</th>
+                <th className="px-2.5 py-2 text-center font-semibold sm:px-4 sm:py-2.5">Side</th>
+                <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Lots (Qty)</th>
+                <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Exec Price</th>
+                <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Live LTP</th>
+                <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Live MTM</th>
+                <th className="px-2.5 py-2 text-right font-semibold sm:px-4 sm:py-2.5">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 font-mono">
@@ -1114,8 +1114,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       : 'text-emerald-600';
                   return (
                     <tr key={ord.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-2.5 text-slate-500">{ord.timestamp}</td>
-                      <td className="px-4 py-2.5 font-sans">
+                      <td className="px-2.5 py-2 text-slate-500 sm:px-4 sm:py-2.5">{ord.timestamp}</td>
+                      <td className="px-2.5 py-2 font-sans sm:px-4 sm:py-2.5">
                         <span
                           className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
                             ordMode === 'live'
@@ -1126,7 +1126,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           {ordMode}
                         </span>
                       </td>
-                      <td className="px-4 py-2.5 font-sans font-semibold text-slate-900">
+                      <td className="px-2.5 py-2 font-sans font-semibold text-slate-900 sm:px-4 sm:py-2.5">
                         <div>
                           <span>
                             {ord.symbol} {ord.strike} {ord.type}
@@ -1148,7 +1148,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-2.5 text-center font-sans">
+                      <td className="px-2.5 py-2 text-center font-sans sm:px-4 sm:py-2.5">
                         <span
                           className={`rounded px-2 py-0.5 text-[11px] font-bold ${
                             ord.side === 'BUY'
@@ -1159,13 +1159,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           {ord.side}
                         </span>
                       </td>
-                      <td className="px-4 py-2.5 text-right text-slate-700">
+                      <td className="px-2.5 py-2 text-right text-slate-700 sm:px-4 sm:py-2.5">
                         {ord.lots}L ({qty})
                       </td>
-                      <td className="px-4 py-2.5 text-right text-slate-700">
+                      <td className="px-2.5 py-2 text-right text-slate-700 sm:px-4 sm:py-2.5">
                         ₹{ord.price.toFixed(2)}
                       </td>
-                      <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
+                      <td className="px-2.5 py-2 text-right font-semibold text-slate-900 sm:px-4 sm:py-2.5">
                         <span>₹{liveLtp.toFixed(2)}</span>
                         <span
                           className={`ml-1.5 rounded px-1 py-0.5 font-sans text-[9px] font-bold ${
@@ -1178,13 +1178,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         </span>
                       </td>
                       <td
-                        className={`px-4 py-2.5 text-right font-bold ${
+                        className={`px-2.5 py-2 text-right font-bold sm:px-4 sm:py-2.5 ${
                           mtm >= 0 ? 'text-emerald-600' : 'text-rose-600'
                         }`}
                       >
                         {formatSignedINR(mtm, 2)}
                       </td>
-                      <td className={`px-4 py-2.5 text-right font-sans font-semibold ${statusTone}`}>
+                      <td className={`px-2.5 py-2 text-right font-sans font-semibold sm:px-4 sm:py-2.5 ${statusTone}`}>
                         {ord.status}
                       </td>
                     </tr>

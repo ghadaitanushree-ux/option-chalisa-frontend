@@ -21,6 +21,7 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Menu,
   PlayCircle,
   ShieldCheck,
   SlidersHorizontal,
@@ -34,6 +35,7 @@ import {
   Volume2,
   VolumeX,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   AnalyseSubTool,
@@ -267,6 +269,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [profileOpen, setProfileOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<'TRADE' | 'ANALYSE' | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const hasActiveSession =
     Boolean(authAccount) || Boolean(userProfile) || upstoxConnected;
@@ -331,6 +334,7 @@ export const Header: React.FC<HeaderProps> = ({
       if (event.key === 'Escape') {
         setOpenMenu(null);
         setProfileOpen(false);
+        setMobileMenuOpen(false);
       }
     };
 
@@ -474,18 +478,19 @@ export const Header: React.FC<HeaderProps> = ({
   ];
 
   return (
-    <header className="sticky top-0 z-50 shrink-0 w-full border-b border-slate-800 bg-[#0B111C] text-slate-100">
-      <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-6 px-4 py-2.5 sm:px-6">
+    <header className="sticky top-0 z-50 shrink-0 w-full max-w-full overflow-x-clip border-b border-slate-800 bg-[#0B111C] text-slate-100">
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-2 md:flex-nowrap md:gap-4 md:px-6 md:py-2.5">
         {/* Left: Custom Orange Geometric Bull + Rising Candlestick Curve SVG + OPTION CHALISA */}
-        <div className="flex items-center gap-8">
+        <div className="flex min-w-0 items-center gap-4 lg:gap-8">
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               setOpenMenu(null);
+              setMobileMenuOpen(false);
               onChangeTab('HOME');
             }}
-            className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+            className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 sm:gap-2.5"
           >
             <svg
               width="36"
@@ -494,7 +499,7 @@ export const Header: React.FC<HeaderProps> = ({
               fill="none"
               xmlns="http://www.w3.org/2000/svg"
               aria-hidden="true"
-              className="shrink-0"
+              className="h-7 w-7 shrink-0 sm:h-8 sm:w-8 md:h-9 md:w-9"
             >
               {/* Geometric Bull Silhouette in Vibrant Orange */}
               <path
@@ -533,7 +538,7 @@ export const Header: React.FC<HeaderProps> = ({
                 strokeLinejoin="round"
               />
             </svg>
-            <span className="font-display text-lg font-extrabold tracking-wide text-[#F97316]">
+            <span className="font-display text-sm font-extrabold tracking-wide text-[#F97316] sm:text-base md:text-lg">
               OPTION CHALISA
             </span>
           </a>
@@ -765,51 +770,53 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Right: Hybrid Mode Status + Connect Upstox, Sound, OI Alerts Bell, and User Profile Badge */}
         <div
           ref={profileContainerRef}
-          className="relative flex items-center gap-2 shrink-0"
+          className="relative flex w-full flex-wrap items-center justify-between gap-2 md:w-auto md:flex-nowrap md:justify-end shrink-0"
         >
-          {onChangeTradingMode && (
-            <div
-              role="group"
-              aria-label="Trading mode selector"
-              title={
-                tradingMode === 'live'
-                  ? 'LIVE Mode — Trade All sends real broker orders after confirmation'
-                  : 'VIRTUAL Mode — Trade All executes paper orders only'
-              }
-              className="inline-flex items-center rounded-lg border border-slate-700 bg-[#090D16] p-0.5 text-[10px] font-bold tracking-wide shrink-0"
-            >
-              <button
-                type="button"
-                aria-pressed={tradingMode === 'virtual'}
-                onClick={() => onChangeTradingMode('virtual')}
-                className={`rounded-md px-2 py-1 transition-colors whitespace-nowrap ${
-                  tradingMode === 'virtual'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                VIRTUAL
-              </button>
-              <button
-                type="button"
-                aria-pressed={tradingMode === 'live'}
-                onClick={() => onChangeTradingMode('live')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 transition-colors whitespace-nowrap ${
+          {/* Mode + Broker Status Group (always clearly visible on mobile without overflow) */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {onChangeTradingMode && (
+              <div
+                role="group"
+                aria-label="Trading mode selector"
+                title={
                   tradingMode === 'live'
-                    ? 'bg-rose-600 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
+                    ? 'LIVE Mode — Trade All sends real broker orders after confirmation'
+                    : 'VIRTUAL Mode — Trade All executes paper orders only'
+                }
+                className="inline-flex items-center rounded-lg border border-slate-700 bg-[#090D16] p-0.5 text-[11px] font-bold tracking-wide shrink-0"
               >
-                {tradingMode === 'live' && (
-                  <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 rounded-full bg-white"
-                  />
-                )}
-                <span>LIVE</span>
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  aria-pressed={tradingMode === 'virtual'}
+                  onClick={() => onChangeTradingMode('virtual')}
+                  className={`min-h-[34px] rounded-md px-2.5 py-1 transition-colors whitespace-nowrap md:min-h-0 md:px-2 md:text-[10px] ${
+                    tradingMode === 'virtual'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  VIRTUAL
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={tradingMode === 'live'}
+                  onClick={() => onChangeTradingMode('live')}
+                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-md px-2.5 py-1 transition-colors whitespace-nowrap md:min-h-0 md:px-2 md:text-[10px] ${
+                    tradingMode === 'live'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {tradingMode === 'live' && (
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 rounded-full bg-white"
+                    />
+                  )}
+                  <span>LIVE</span>
+                </button>
+              </div>
+            )}
 
           {!authAccount && (
             <div className="hidden md:inline-flex items-center gap-1.5 shrink-0">
@@ -833,21 +840,22 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           {upstoxConnected ? (
-            <div className="inline-flex items-center overflow-hidden rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-[11px] font-semibold whitespace-nowrap shrink-0">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-emerald-300">
+            <div className="inline-flex min-h-[36px] max-w-full items-center overflow-hidden rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-[11px] font-semibold whitespace-nowrap shrink-0 md:min-h-0">
+              <span className="inline-flex items-center gap-1.5 px-2 py-1 text-emerald-300 sm:px-2.5">
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
                 />
-                <span>Upstox Connected</span>
+                <span className="hidden sm:inline">Upstox Connected</span>
+                <span className="sm:hidden">Connected</span>
               </span>
               <button
                 type="button"
                 onClick={onDisconnectUpstox}
                 title="Disconnect Upstox session and return to Free Preview Feed"
-                className="inline-flex items-center gap-1 border-l border-emerald-500/30 bg-[#090D16]/70 px-2.5 py-1 text-slate-300 transition-colors hover:bg-rose-500/15 hover:text-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                className="inline-flex min-h-[36px] items-center gap-1 border-l border-emerald-500/30 bg-[#090D16]/70 px-2 py-1 text-slate-300 transition-colors hover:bg-rose-500/15 hover:text-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:px-2.5 md:min-h-0"
               >
-                <Unplug className="h-3 w-3" aria-hidden="true" />
+                <Unplug className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>Disconnect</span>
               </button>
             </div>
@@ -863,7 +871,7 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={onConnectUpstox}
                 disabled={isConnectingUpstox}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-blue-500 disabled:cursor-wait disabled:opacity-70 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-blue-500 disabled:cursor-wait disabled:opacity-70 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:px-3 md:min-h-0"
               >
                 {isConnectingUpstox ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -874,6 +882,9 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             </div>
           )}
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
 
           <button
             type="button"
@@ -949,7 +960,7 @@ export const Header: React.FC<HeaderProps> = ({
             aria-expanded={profileOpen}
             aria-label={`User profile menu (${displayName})`}
             title={displayName}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-[#131C2E] py-1 pl-1 pr-2.5 transition-colors hover:border-slate-600 hover:bg-[#182236] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#131C2E] py-1 pl-1 pr-2 transition-colors hover:border-slate-600 hover:bg-[#182236] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:gap-2 sm:pr-2.5 md:min-h-0"
           >
             <span
               className={`flex h-7 w-7 items-center justify-center rounded-md text-xs font-bold text-white ${
@@ -963,6 +974,24 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
             <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfileOpen(false);
+              setMobileMenuOpen((prev) => !prev);
+            }}
+            aria-expanded={mobileMenuOpen}
+            aria-label={mobileMenuOpen ? 'Close mobile menu' : 'Open mobile menu'}
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-700 bg-[#131C2E] p-1.5 text-slate-200 hover:border-slate-500 hover:text-white md:hidden"
+          >
+            {mobileMenuOpen ? (
+              <X className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Menu className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+          </div>
 
           {profileOpen && (
             <div className="absolute right-0 top-11 z-50 w-72 rounded-xl border border-slate-700 bg-[#0F1623] p-3 shadow-2xl">
@@ -1082,8 +1111,143 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Mobile / Tablet Compact Nav */}
-      <div className="flex items-center gap-4 overflow-x-auto border-t border-slate-800 px-4 py-1.5 lg:hidden">
+      {/* Collapsible Mobile Navigation Drawer (< md) */}
+      {mobileMenuOpen && (
+        <div
+          role="dialog"
+          aria-label="Mobile navigation menu"
+          className="max-h-[75dvh] overflow-y-auto border-t border-slate-800 bg-[#0F1623] px-3 py-3 md:hidden"
+        >
+          {!authAccount && (
+            <div className="mb-3 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenLogin();
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-[#131C2E] px-3 py-2 text-sm font-semibold text-slate-200"
+              >
+                <LogIn className="h-4 w-4 text-blue-400" aria-hidden="true" />
+                <span>Login</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenSignUp();
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-orange-600 px-3 py-2 text-sm font-semibold text-white"
+              >
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
+                <span>Sign Up</span>
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-1.5">
+            {navTabs.map((tab) => {
+              const isActive = activeTab === tab.key;
+              return (
+                <button
+                  key={`drawer-${tab.key}`}
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    if (tab.key === 'TRADE') {
+                      onSelectTradeTool(activeTradeTool);
+                    } else if (tab.key === 'ANALYSE') {
+                      onSelectAnalyseTool(activeAnalyseTool);
+                    } else {
+                      onChangeTab(tab.key);
+                    }
+                  }}
+                  className={`flex min-h-[42px] items-center justify-between rounded-lg border px-3 py-2 text-left text-sm font-medium ${
+                    isActive
+                      ? 'border-blue-500/60 bg-blue-600/20 text-blue-300 font-semibold'
+                      : 'border-slate-800 bg-[#131C2E]/70 text-slate-200'
+                  }`}
+                >
+                  <span className="truncate">{tab.label}</span>
+                  {tab.isNew && (
+                    <span className="text-[10px] font-bold uppercase text-orange-400">
+                      New
+                    </span>
+                  )}
+                  {tab.count !== undefined && (
+                    <span className="font-mono text-xs text-blue-400">
+                      ({tab.count})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-3 space-y-2 border-t border-slate-800 pt-3">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Trade Tools
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {[...TRADE_COL_1, ...TRADE_COL_2, ...TRADE_COL_3].map((item) => {
+                const isSelected = activeTab === 'TRADE' && activeTradeTool === item.key;
+                return (
+                  <button
+                    key={`mob-trade-${item.key}`}
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      handlePickTradeTool(item.key);
+                    }}
+                    className={`flex min-h-[42px] items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm ${
+                      isSelected
+                        ? 'border-blue-500/60 bg-blue-600/15 font-semibold text-blue-300'
+                        : 'border-slate-800/80 bg-[#0B111C] text-slate-200'
+                    }`}
+                  >
+                    {item.icon}
+                    <span className="truncate">{item.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="mt-3 space-y-2 border-t border-slate-800 pt-3">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Analyse Tools
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {[...ANALYSE_COL_1, ...ANALYSE_COL_2, ...ANALYSE_COL_3].map((item) => {
+                const isSelected =
+                  (item.key === 'OPTION_CHAIN' && activeTab === 'OPTION_CHAIN') ||
+                  (activeTab === 'ANALYSE' && activeAnalyseTool === item.key);
+                return (
+                  <button
+                    key={`mob-analyse-${item.key}`}
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      handlePickAnalyseTool(item.key);
+                    }}
+                    className={`flex min-h-[42px] items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm ${
+                      isSelected
+                        ? 'border-blue-500/60 bg-blue-600/15 font-semibold text-blue-300'
+                        : 'border-slate-800/80 bg-[#0B111C] text-slate-200'
+                    }`}
+                  >
+                    {item.icon}
+                    <span className="truncate">{item.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile / Tablet Compact Horizontally Scrollable Nav */}
+      <div className="flex items-center gap-4 overflow-x-auto whitespace-nowrap border-t border-slate-800 px-3 py-1.5 lg:hidden">
         {navTabs.map((tab) => {
           const isActive = activeTab === tab.key;
           return (
@@ -1091,6 +1255,7 @@ export const Header: React.FC<HeaderProps> = ({
               key={tab.key}
               type="button"
               onClick={() => {
+                setMobileMenuOpen(false);
                 if (tab.key === 'TRADE') {
                   onSelectTradeTool(activeTradeTool);
                 } else if (tab.key === 'ANALYSE') {
@@ -1099,7 +1264,7 @@ export const Header: React.FC<HeaderProps> = ({
                   onChangeTab(tab.key);
                 }
               }}
-              className={`py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
+              className={`inline-flex min-h-[36px] items-center py-1 text-xs font-medium whitespace-nowrap shrink-0 md:min-h-0 ${
                 isActive ? 'text-blue-400 font-semibold' : 'text-slate-400'
               }`}
             >
