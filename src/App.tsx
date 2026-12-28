@@ -739,9 +739,13 @@ export default function App() {
         chain,
         spot,
         selectedExpiry.daysToExpiry,
-        expiries
+        expiries,
+        {
+          activeExpiryId: selectedExpiry.id,
+          liveChainsByKey,
+        }
       ),
-    [legs, chain, spot, selectedExpiry.daysToExpiry, expiries]
+    [legs, chain, spot, selectedExpiry.daysToExpiry, selectedExpiry.id, expiries, liveChainsByKey]
   );
 
   const syncLiveCachesFromFeed = useCallback(
@@ -3522,6 +3526,8 @@ export default function App() {
                       futPrice={futPrice}
                       expiry={selectedExpiry}
                       metrics={strategyMetrics}
+                      liveChainsByKey={liveChainsByKey}
+                      activeExpiryId={selectedExpiry.id}
                       onEditInChain={() => handleEditStrategyInOptionChain()}
                     />
                   </div>

@@ -6,8 +6,78 @@ const DIVIDEND_YIELD = 0.012; // ~1.2% NIFTY 50 dividend yield
 export const MINUTES_PER_DAY = 1440;
 export const MINUTES_PER_YEAR = 365 * MINUTES_PER_DAY;
 
+export const MIN_IV_PERCENT = 1.0;
+export const MAX_IV_PERCENT = 250.0;
+
+export interface VolatilityContext {
+  baseIv?: number;
+  indiaVix?: number;
+  ivp?: number;
+  ivShiftPercent?: number;
+  ivMultiplier?: number;
+  strikeIvDelta?: number;
+}
+
+/**
+ * Resolves an effective implied volatility percentage adjusted for VIX fallback,
+ * expiry multiplier, optional IVP context, global IV shift, and per-strike delta.
+ * Always bounded to [1.0, 250.0].
+ */
+export function resolveTimeAdjustedIv(
+  baseIvPercent: number,
+  context?: VolatilityContext
+): number {
+  const base =
+    Number.isFinite(baseIvPercent) && baseIvPercent > 0
+      ? baseIvPercent
+      : context?.baseIv !== undefined &&
+        Number.isFinite(context.baseIv) &&
+        context.baseIv > 0
+      ? context.baseIv
+      : context?.indiaVix !== undefined &&
+        Number.isFinite(context.indiaVix) &&
+        context.indiaVix > 0
+      ? context.indiaVix
+      : 14.0;
+
+  const multiplier =
+    context?.ivMultiplier !== undefined &&
+    Number.isFinite(context.ivMultiplier) &&
+    context.ivMultiplier > 0
+      ? context.ivMultiplier
+      : 1;
+
+  // Neutral (1.0x) when IVP is omitted or 50; gentle tilt only when explicitly provided.
+  const ivpFactor =
+    context?.ivp !== undefined && Number.isFinite(context.ivp)
+      ? 1 + (Math.max(0, Math.min(100, context.ivp)) - 50) * 0.0025
+      : 1;
+
+  const shift =
+    context?.ivShiftPercent !== undefined &&
+    Number.isFinite(context.ivShiftPercent)
+      ? context.ivShiftPercent
+      : 0;
+
+  const strikeDelta =
+    context?.strikeIvDelta !== undefined &&
+    Number.isFinite(context.strikeIvDelta)
+      ? context.strikeIvDelta
+      : 0;
+
+  const adjusted = base * multiplier * ivpFactor + shift + strikeDelta;
+  if (!Number.isFinite(adjusted)) return 14.0;
+  return Math.max(MIN_IV_PERCENT, Math.min(MAX_IV_PERCENT, adjusted));
+}
+
 // Abramowitz & Stegun normal CDF approximation (error < 7.5e-8)
 export function normCDF(x: number): number {
+  if (!Number.isFinite(x)) {
+    if (x === Infinity) return 1;
+    if (x === -Infinity) return 0;
+    return 0.5;
+  }
+
   const a1 = 0.254829592;
   const a2 = -0.284496736;
   const a3 = 1.421413741;
@@ -25,6 +95,7 @@ export function normCDF(x: number): number {
 }
 
 export function normPDF(x: number): number {
+  if (!Number.isFinite(x)) return 0;
   return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
 }
 
@@ -36,17 +107,9 @@ export interface BSResult {
   vega: number;
 }
 
-export interface VolatilityContext {
-  indiaVix?: number;
-  /** 0–100 scale (Implied Volatility Percentile). 50 = neutral anchor */
-  ivp?: number;
-  /** Optional term-structure slope adjustment per 30 DTE */
-  termStructureSlope?: number;
-}
-
 /**
- * Unrounded Black-Scholes engine for high-precision Greek aggregation,
- * IV solving, and multi-expiry calendar payoff math.
+ * Unrounded Black-Scholes calculation for internal IV solving and multi-expiry
+ * pricing where intermediate rounding causes staircase error.
  */
 export function blackScholesRawFromMinutes(
   spot: number,
@@ -56,12 +119,19 @@ export function blackScholesRawFromMinutes(
   type: OptionType,
   minOptionPrice = 0
 ): BSResult {
-  const safeSpot = Math.max(spot, 0);
-  const safeStrike = Math.max(strike, 0.01);
-  const sigma = Math.min(Math.max(ivPercent / 100, 0.01), 3.0);
-  const T = Math.max(minutesRemaining, 0) / MINUTES_PER_YEAR;
+  const safeSpot = Number.isFinite(spot) ? Math.max(spot, 0) : 0;
+  const safeStrike = Number.isFinite(strike) ? Math.max(strike, 0.01) : 0.01;
+  const safeIv = Number.isFinite(ivPercent) ? ivPercent : 14.0;
+  const sigma = Math.max(safeIv / 100, 0.01);
+  const safeMinutes = Number.isFinite(minutesRemaining)
+    ? Math.max(minutesRemaining, 0)
+    : 0;
+  const safeMinPrice = Number.isFinite(minOptionPrice)
+    ? Math.max(minOptionPrice, 0)
+    : 0;
+  const T = safeMinutes / MINUTES_PER_YEAR;
 
-  if (T <= 1e-9) {
+  if (T <= 1e-8) {
     const intrinsic =
       type === 'CE'
         ? Math.max(safeSpot - safeStrike, 0)
@@ -71,15 +141,15 @@ export function blackScholesRawFromMinutes(
         ? safeSpot > safeStrike
           ? 1
           : safeSpot === safeStrike
-            ? 0.5
-            : 0
+          ? 0.5
+          : 0
         : safeSpot < safeStrike
-          ? -1
-          : safeSpot === safeStrike
-            ? -0.5
-            : 0;
+        ? -1
+        : safeSpot === safeStrike
+        ? -0.5
+        : 0;
     return {
-      price: intrinsic,
+      price: Math.max(intrinsic, safeMinPrice),
       delta,
       gamma: 0,
       theta: 0,
@@ -92,10 +162,10 @@ export function blackScholesRawFromMinutes(
   const q = DIVIDEND_YIELD;
   const dfR = Math.exp(-r * T);
   const dfQ = Math.exp(-q * T);
-  const spotForLog = Math.max(safeSpot, 1e-6);
 
   const d1 =
-    (Math.log(spotForLog / safeStrike) + (r - q + 0.5 * sigma * sigma) * T) /
+    (Math.log(Math.max(safeSpot, 1) / safeStrike) +
+      (r - q + 0.5 * sigma * sigma) * T) /
     (sigma * sqrtT);
   const d2 = d1 - sigma * sqrtT;
 
@@ -108,9 +178,9 @@ export function blackScholesRawFromMinutes(
       ? safeSpot * dfQ * nd1 - safeStrike * dfR * nd2
       : safeStrike * dfR * (1 - nd2) - safeSpot * dfQ * (1 - nd1);
 
-  const price = Math.max(rawPrice, minOptionPrice);
+  const price = Math.max(rawPrice, safeMinPrice);
   const delta = type === 'CE' ? dfQ * nd1 : dfQ * (nd1 - 1);
-  const gamma = (dfQ * nPdfD1) / (spotForLog * sigma * sqrtT);
+  const gamma = (dfQ * nPdfD1) / (Math.max(safeSpot, 1) * sigma * sqrtT);
   const vega = (safeSpot * dfQ * nPdfD1 * sqrtT) / 100; // per 1% IV shift
 
   const term1 = -(safeSpot * dfQ * nPdfD1 * sigma) / (2 * sqrtT);
@@ -122,62 +192,12 @@ export function blackScholesRawFromMinutes(
   const theta = thetaAnnual / 365;
 
   return {
-    price,
-    delta,
-    gamma,
-    theta,
-    vega,
+    price: Number.isFinite(price) ? price : safeMinPrice,
+    delta: Number.isFinite(delta) ? delta : 0,
+    gamma: Number.isFinite(gamma) ? gamma : 0,
+    theta: Number.isFinite(theta) ? theta : 0,
+    vega: Number.isFinite(vega) ? vega : 0,
   };
-}
-
-/**
- * Combines leg IV, India VIX anchor, IVP (0-100), and time-to-expiry
- * into a smooth, bounded effective volatility (%).
- */
-export function resolveTimeAdjustedIv(params: {
-  baseIvPercent: number;
-  minutesRemaining: number;
-  ivShiftPercent?: number;
-  strikeIvDelta?: number;
-  volContext?: VolatilityContext;
-}): number {
-  const {
-    baseIvPercent,
-    minutesRemaining,
-    ivShiftPercent = 0,
-    strikeIvDelta = 0,
-    volContext,
-  } = params;
-
-  const safeBase =
-    Number.isFinite(baseIvPercent) && baseIvPercent > 0.5 ? baseIvPercent : 14.0;
-  const days = Math.max(minutesRemaining, 0) / MINUTES_PER_DAY;
-
-  let vixBlend = safeBase;
-  if (
-    volContext?.indiaVix &&
-    Number.isFinite(volContext.indiaVix) &&
-    volContext.indiaVix > 5
-  ) {
-    // Near expiry contracts rely more on local chain IV; longer tenors lean slightly toward India VIX
-    const vixWeight = Math.min(0.35, Math.max(0.05, days / 120));
-    vixBlend = safeBase * (1 - vixWeight) + volContext.indiaVix * vixWeight;
-  }
-
-  let ivpAdjustment = 0;
-  if (volContext?.ivp !== undefined && Number.isFinite(volContext.ivp)) {
-    const clampedIvp = Math.min(Math.max(volContext.ivp, 0), 100);
-    // Centered at IVP=50; scales gently with time so short-dated legs don't explode
-    const timeFactor = Math.min(1, Math.sqrt(Math.max(days, 0.25) / 30));
-    ivpAdjustment = ((clampedIvp - 50) / 50) * 2.5 * timeFactor;
-  }
-
-  const slope = volContext?.termStructureSlope ?? 0;
-  const termAdj = slope * (days / 30);
-
-  const effective =
-    vixBlend + ivpAdjustment + termAdj + ivShiftPercent + strikeIvDelta;
-  return Math.min(Math.max(effective, 1.0), 250.0);
 }
 
 export function blackScholesFromMinutes(
@@ -199,8 +219,8 @@ export function blackScholesFromMinutes(
 
   return {
     price: Number(raw.price.toFixed(2)),
-    delta: Number(raw.delta.toFixed(4)),
-    gamma: Number(raw.gamma.toFixed(6)),
+    delta: Number(raw.delta.toFixed(3)),
+    gamma: Number(raw.gamma.toFixed(5)),
     theta: Number(raw.theta.toFixed(2)),
     vega: Number(raw.vega.toFixed(2)),
   };
@@ -213,7 +233,7 @@ export function blackScholes(
   ivPercent: number,
   type: OptionType
 ): BSResult {
-  const safeDays = Math.max(daysToExpiry, 0);
+  const safeDays = Number.isFinite(daysToExpiry) ? Math.max(daysToExpiry, 0) : 0;
   const minOptionPrice = safeDays >= 0.5 ? 0.05 : 0;
   return blackScholesFromMinutes(
     spot,

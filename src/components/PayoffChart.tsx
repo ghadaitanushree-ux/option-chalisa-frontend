@@ -21,25 +21,29 @@ import {
 } from 'lucide-react';
 import {
   ExpiryOption,
+  LiveChainSnapshot,
   OptionChainRow,
   PayoffChartPoint,
   StrategyLeg,
   StrategyMetrics,
 } from '../types/options';
 import {
+  ExpiryChainContext,
   MARKET_CLOSE_MINUTES_IST,
   MARKET_OPEN_MINUTES_IST,
   buildPayoffSeries,
-  computeExpiryPnlAtSpot,
+  computeNearExpiryPnlAtSpot,
   computeTargetPnlAtSpot,
   floorToMinuteMs,
   formatDurationRemaining,
   formatIstDateTimeSummary,
   formatIstTime12h,
   getATMStrike,
+  getChainAtmIv,
   getIstComponents,
   getLotSize,
   istDateTimeToEpochMs,
+  resolveLegChainRow,
   resolveLegExpiryTimestampMs,
   resolveNearestExpiryTimestampMs,
 } from '../utils/strategyMath';
@@ -66,6 +70,8 @@ interface PayoffChartProps {
   futPrice?: number;
   expiry: ExpiryOption;
   metrics: StrategyMetrics;
+  liveChainsByKey?: Record<string, LiveChainSnapshot>;
+  activeExpiryId?: string;
   onEditInChain?: () => void;
 }
 
@@ -159,6 +165,8 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
   futPrice,
   expiry,
   metrics,
+  liveChainsByKey,
+  activeExpiryId,
   onEditInChain,
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => floorToMinuteMs(Date.now()));
@@ -303,6 +311,27 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       ? String(effectiveTargetSpot)
       : effectiveTargetSpot.toFixed(2);
 
+  const expiryContext = useMemo<ExpiryChainContext>(
+    () => ({
+      activeExpiryId: activeExpiryId ?? expiry.id,
+      liveChainsByKey,
+    }),
+    [activeExpiryId, expiry.id, liveChainsByKey]
+  );
+
+  const isMultiExpiryStrategy = useMemo(() => {
+    if (activeLegs.length <= 1) return false;
+    const keys = new Set<string>();
+    for (const leg of activeLegs) {
+      keys.add(
+        String(
+          resolveLegExpiryTimestampMs(leg, expiry.daysToExpiry, expiries, minMs)
+        )
+      );
+    }
+    return keys.size > 1;
+  }, [activeLegs, expiry.daysToExpiry, expiries, minMs]);
+
   const series = useMemo(
     () =>
       buildPayoffSeries(
@@ -318,7 +347,8 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
         clampedTargetMs,
         minMs,
         effectiveTargetSpot,
-        strikeIvDeltas
+        strikeIvDeltas,
+        expiryContext
       ),
     [
       activeLegs,
@@ -333,6 +363,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       minMs,
       effectiveTargetSpot,
       strikeIvDeltas,
+      expiryContext,
     ]
   );
 
@@ -351,9 +382,19 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       spot,
       clampedTargetMs,
       minMs,
-      strikeIvDeltas
+      strikeIvDeltas,
+      expiryContext
     );
-    const expiryAtTarget = computeExpiryPnlAtSpot(effectiveTargetSpot, activeLegs);
+    const expiryAtTarget = computeNearExpiryPnlAtSpot(
+      effectiveTargetSpot,
+      activeLegs,
+      chain,
+      expiry.daysToExpiry,
+      expiries,
+      spot,
+      minMs,
+      expiryContext
+    );
     return { projectedProfit, expiryAtTarget };
   }, [
     activeLegs,
@@ -366,6 +407,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
     clampedTargetMs,
     minMs,
     strikeIvDeltas,
+    expiryContext,
   ]);
 
   const chainRowMap = useMemo(() => {
@@ -405,10 +447,27 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       entry.types.add(leg.type);
     }
 
+    const atmIv = getChainAtmIv(chain, spot);
+
     return Array.from(grouped.values())
       .sort((a, b) => b.strike - a.strike || a.expiryId.localeCompare(b.expiryId))
       .map((item) => {
-        const row = chainRowMap.get(item.strike);
+        const sampleLeg = activeLegs.find(
+          (l) => l.expiry === item.expiryId && l.strike === item.strike
+        );
+        const resolved = sampleLeg
+          ? resolveLegChainRow(
+              sampleLeg,
+              chain,
+              expiry.daysToExpiry,
+              expiries,
+              isMultiExpiryStrategy,
+              expiryContext,
+              minMs,
+              chainRowMap
+            )
+          : { row: chainRowMap.get(item.strike), matchedExpiry: true };
+        const row = resolved.matchedExpiry ? resolved.row : undefined;
         const callIv =
           row && Number.isFinite(row.call.iv) && row.call.iv > 1
             ? row.call.iv
@@ -418,15 +477,15 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
             ? row.put.iv
             : null;
 
-        let baseIv = 14.5;
+        let baseIv = atmIv;
         if (item.types.size === 1) {
           const onlyType = item.types.has('CE') ? 'CE' : 'PE';
           const candidate = onlyType === 'CE' ? callIv : putIv;
-          baseIv = candidate ?? callIv ?? putIv ?? 14.5;
+          baseIv = candidate ?? callIv ?? putIv ?? atmIv;
         } else if (callIv !== null && putIv !== null) {
           baseIv = (callIv + putIv) / 2;
         } else {
-          baseIv = callIv ?? putIv ?? 14.5;
+          baseIv = callIv ?? putIv ?? atmIv;
         }
 
         const perStrikeDelta = strikeIvDeltas[item.key] ?? 0;
@@ -441,7 +500,19 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
           effectiveIv,
         };
       });
-  }, [activeLegs, expiries, chainRowMap, strikeIvDeltas, ivShift]);
+  }, [
+    activeLegs,
+    chain,
+    spot,
+    expiries,
+    expiry.daysToExpiry,
+    isMultiExpiryStrategy,
+    expiryContext,
+    minMs,
+    chainRowMap,
+    strikeIvDeltas,
+    ivShift,
+  ]);
 
   const hasCustomIv =
     Math.abs(ivShift) > 0.001 ||
@@ -460,10 +531,25 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
       const lotSizeFactor = multiplyByLotSize ? getLotSize(leg.symbol) : 1;
       const multiplier = lotsFactor * lotSizeFactor;
 
-      const row = chainRowMap.get(leg.strike);
-      const quote = row ? (leg.type === 'CE' ? row.call : row.put) : undefined;
-      const rawIv = quote?.iv ?? 14.5;
-      const baseIv = Number.isFinite(rawIv) && rawIv > 1 ? rawIv : 14.5;
+      const resolved = resolveLegChainRow(
+        leg,
+        chain,
+        expiry.daysToExpiry,
+        expiries,
+        isMultiExpiryStrategy,
+        expiryContext,
+        minMs,
+        chainRowMap
+      );
+      const quote =
+        resolved.matchedExpiry && resolved.row
+          ? leg.type === 'CE'
+            ? resolved.row.call
+            : resolved.row.put
+          : undefined;
+      const atmFallback = getChainAtmIv(chain, effectiveTargetSpot);
+      const rawIv = quote?.iv ?? atmFallback;
+      const baseIv = Number.isFinite(rawIv) && rawIv > 1 ? rawIv : atmFallback;
       const strikeKey = `${leg.expiry}::${leg.strike}`;
       const effectiveIv = Math.max(
         baseIv + ivShift + (strikeIvDeltas[strikeKey] ?? 0),
@@ -511,7 +597,10 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
     return { delta, theta, decay, gamma, vega };
   }, [
     activeLegs,
+    chain,
     chainRowMap,
+    isMultiExpiryStrategy,
+    expiryContext,
     ivShift,
     strikeIvDeltas,
     expiry.daysToExpiry,
