@@ -63,8 +63,24 @@ jobs:
           if [ -n "$VERSION_NAME" ]; then ARGS="$ARGS -PversionName=$VERSION_NAME"; fi
           ./gradlew bundleRelease $ARGS
 
-      - name: Upload AAB artifact
+       - name: Upload AAB artifact
+         uses: actions/upload-artifact@v4
+         with:
+           name: option-chalisa-playstore-aab
+           path: android/app/build/outputs/bundle/release/app-release.aab
+       - name: Build signed APK
+         working-directory: android
+        env:
+          KEYSTORE_FILE: ${{ github.workspace }}/android/app/option-chalisa-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ARGS="-Pandroid.injected.signing.store.file=$KEYSTORE_FILE -Pandroid.injected.signing.store.password=$KEYSTORE_PASSWORD -Pandroid.injected.signing.key.alias=$KEY_ALIAS -Pandroid.injected.signing.key.password=$KEY_PASSWORD"
+          ./gradlew assembleRelease $ARGS
+
+       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: option-chalisa-playstore-aab
-          path: android/app/build/outputs/bundle/release/app-release.aab
+          name: option-chalisa-signed-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
