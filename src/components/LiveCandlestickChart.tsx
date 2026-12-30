@@ -46,6 +46,8 @@ import {
   MARKET_BIAS_INDICES,
   MARKET_BIAS_SYNC_COOLDOWN_MS,
   MarketBiasIndexSymbol,
+  CHART_RANGE_PRESETS,
+  ChartRangePreset,
   QUICK_TIMEFRAMES,
   buildMarketBiasSummary,
   formatIndicatorLabel,
@@ -251,6 +253,8 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
     LiveBiasTickSample[]
   >([]);
   const [fitNonce, setFitNonce] = useState<number>(0);
+  const [selectedRange, setSelectedRange] = useState<ChartRangePreset | null>(null);
+  const [rangeNonce, setRangeNonce] = useState<number>(0);
   const [showFullscreenNotice, setShowFullscreenNotice] = useState<boolean>(true);
   const [istClock, setIstClock] = useState<string>(() =>
     new Date().toLocaleTimeString('en-IN', {
@@ -821,6 +825,44 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
               onTogglePin={handleTogglePinTimeframe}
               theme={theme}
             />
+            <span
+              className={`h-4 w-px shrink-0 ${
+                isDark ? 'bg-slate-800' : 'bg-slate-200'
+              }`}
+            />
+            <div
+              role="group"
+              aria-label="Historical lookback range"
+              className={`flex shrink-0 items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded border p-0.5 ${
+                isDark
+                  ? 'border-slate-700 bg-[#0d1117]'
+                  : 'border-slate-200 bg-slate-100'
+              }`}
+            >
+              {CHART_RANGE_PRESETS.map((preset) => {
+                const active = selectedRange === preset.id;
+                return (
+                  <button
+                    key={`top-range-${preset.id}`}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setSelectedRange(preset.id);
+                      setRangeNonce((n) => n + 1);
+                    }}
+                    className={`min-h-[34px] shrink-0 rounded px-2 py-0.5 font-mono text-xs font-semibold transition-colors md:min-h-0 md:px-1.5 md:text-[11px] ${
+                      active
+                        ? 'bg-[#1e293b] text-[#fdba74] ring-1 ring-[#f97316]/60'
+                        : isDark
+                        ? 'text-slate-400 hover:bg-[#1e2532] hover:text-white'
+                        : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <span
@@ -1081,6 +1123,8 @@ export const LiveCandlestickChart: React.FC<LiveCandlestickChartProps> = ({
                 onFinishTool={() => setActiveTool('CROSSHAIR')}
                 onAddLeg={onAddLeg}
                 fitNonce={fitNonce}
+                selectedRange={selectedRange}
+                rangeNonce={rangeNonce}
                 onActiveBarsChange={handleActiveBarsChange}
                 onExpandSingle={() => {
                   setActivePaneId(pane.id);

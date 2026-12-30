@@ -7,7 +7,7 @@ export const FEED_CONFIG_STORAGE_KEY = 'option_chalisa_feed_config';
 export const UPSTOX_LOGGED_OUT_STORAGE_KEY = 'option_chalisa_upstox_logged_out';
 export const USER_FORCED_MOCK_STORAGE_KEY = 'option_chalisa_user_forced_mock';
 
-const FALLBACK_LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
+export const DEFAULT_VPS_BACKEND_URL = 'http://148.113.20.129:20043';
 
 export function isLocalHostRuntime(): boolean {
   if (typeof window === 'undefined') return false;
@@ -19,6 +19,17 @@ export function isLocalHostRuntime(): boolean {
     host === '[::1]' ||
     host.endsWith('.local')
   );
+}
+
+export function isCapacitorNativeRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as { Capacitor?: { isNativePlatform?: () => boolean } })
+    .Capacitor;
+  try {
+    return typeof cap?.isNativePlatform === 'function' && cap.isNativePlatform();
+  } catch {
+    return false;
+  }
 }
 
 export function computeUserInitials(name: string, fallback = 'TR'): string {
@@ -45,7 +56,13 @@ export function getDefaultBackendRestUrl(): string {
     '';
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (trimmed) return trimmed;
-  return isLocalHostRuntime() ? FALLBACK_LOCAL_BACKEND_URL : '';
+  if (isCapacitorNativeRuntime()) return DEFAULT_VPS_BACKEND_URL;
+  if (typeof window === 'undefined') return DEFAULT_VPS_BACKEND_URL;
+  if (window.location.protocol !== 'https:' || isLocalHostRuntime()) {
+    return DEFAULT_VPS_BACKEND_URL;
+  }
+  // On HTTPS web deployments without VITE_API_URL, avoid firing mixed-content HTTP requests.
+  return '';
 }
 
 export function normalizeRestBaseUrl(restUrl?: string): string {

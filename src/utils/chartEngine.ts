@@ -165,11 +165,44 @@ export const QUICK_TIMEFRAMES: CandleTimeframe[] = [
   '1m',
   '5m',
   '15m',
+  '30m',
   '1H',
+  '4H',
   '1D',
   '1W',
   '1M',
 ];
+
+export type ChartRangePreset =
+  | '1D'
+  | '5D'
+  | '1M'
+  | '3M'
+  | '6M'
+  | '1Y'
+  | '5Y'
+  | '15Y'
+  | 'ALL';
+
+export interface ChartRangePresetMeta {
+  id: ChartRangePreset;
+  label: string;
+  days: number | null;
+}
+
+export const CHART_RANGE_PRESETS: ChartRangePresetMeta[] = [
+  { id: '1D', label: '1D', days: 1 },
+  { id: '5D', label: '5D', days: 5 },
+  { id: '1M', label: '1M', days: 30 },
+  { id: '3M', label: '3M', days: 90 },
+  { id: '6M', label: '6M', days: 180 },
+  { id: '1Y', label: '1Y', days: 365 },
+  { id: '5Y', label: '5Y', days: 1825 },
+  { id: '15Y', label: '15Y', days: 5475 },
+  { id: 'ALL', label: 'ALL', days: null },
+];
+
+export const MAX_IN_MEMORY_CANDLE_BARS = 20000;
 
 export const DEFAULT_PINNED_TIMEFRAMES: CandleTimeframe[] = [
   '1m',
@@ -666,7 +699,52 @@ export function sanitizeAndSortCandles(
 
   return Array.from(byKey.values())
     .sort((a, b) => a.timeSec - b.timeSec)
-    .slice(-600);
+    .slice(-MAX_IN_MEMORY_CANDLE_BARS);
+}
+
+export function mergeHistoricalCandles(
+  olderBars: CandleBar[],
+  existingBars: CandleBar[],
+  tf: CandleTimeframe
+): CandleBar[] {
+  if (olderBars.length === 0) return existingBars;
+  if (existingBars.length === 0) {
+    return sanitizeAndSortCandles(olderBars, tf);
+  }
+  // Existing bars take precedence for overlapping timestamps so live updates aren't overwritten
+  return sanitizeAndSortCandles([...olderBars, ...existingBars], tf);
+}
+
+export function computeFromDateForRangePreset(
+  preset: ChartRangePreset,
+  referenceDateMs: number = Date.now()
+): string | undefined {
+  const meta = CHART_RANGE_PRESETS.find((r) => r.id === preset);
+  if (!meta || meta.days === null) return undefined;
+  const fromMs = referenceDateMs - meta.days * 86_400_000;
+  return formatIstDateStr(fromMs);
+}
+
+export function computeLogicalRangeForPreset(
+  bars: CandleBar[],
+  preset: ChartRangePreset
+): { from: number; to: number } | null {
+  if (bars.length === 0) return null;
+  const lastIdx = bars.length - 1;
+  const meta = CHART_RANGE_PRESETS.find((r) => r.id === preset);
+  if (!meta || meta.days === null) {
+    return { from: -2, to: lastIdx + 4 };
+  }
+  const latestSec = bars[lastIdx].timeSec;
+  const cutoffSec = latestSec - meta.days * 86_400;
+  let firstIdx = 0;
+  for (let i = lastIdx; i >= 0; i--) {
+    if (bars[i].timeSec < cutoffSec) {
+      firstIdx = Math.min(lastIdx, i + 1);
+      break;
+    }
+  }
+  return { from: Math.max(-2, firstIdx - 2), to: lastIdx + 4 };
 }
 
 export function parseBackendCandlesResponse(
@@ -1252,6 +1330,10 @@ export interface CandleLoadParams {
   strike?: number;
   fallbackPrice?: number;
   forceRefresh?: boolean;
+  before?: string | number;
+  fromDate?: string;
+  toDate?: string;
+  limit?: number;
 }
 
 export interface CandleLoadResult {
@@ -1263,6 +1345,12 @@ export interface CandleLoadResult {
   cacheAgeMs?: number;
   notice?: string;
   error?: string;
+  hasMore?: boolean;
+  oldestTime?: string | number | null;
+  newestTime?: string | number | null;
+  historyCappedBySource?: boolean;
+  targetLookbackDays?: number;
+  totalCachedBars?: number;
 }
 
 interface CachedCandleEntry {
@@ -1270,6 +1358,12 @@ interface CachedCandleEntry {
   bars: CandleBar[];
   feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW';
   fetchedAtMs: number;
+  hasMore?: boolean;
+  oldestTime?: string | number | null;
+  newestTime?: string | number | null;
+  historyCappedBySource?: boolean;
+  targetLookbackDays?: number;
+  totalCachedBars?: number;
 }
 
 const candleMemoryCache = new Map<string, CachedCandleEntry>();
@@ -1302,6 +1396,10 @@ export function buildCandleCacheKey(params: {
   instrumentMode: CandleInstrumentMode;
   expiry?: string;
   strike?: number;
+  before?: string | number;
+  fromDate?: string;
+  toDate?: string;
+  limit?: number;
 }): string {
   const cleanBase = normalizeRestBaseUrl(params.restUrl) || 'LOCAL';
   const symUpper = params.symbol.trim().toUpperCase();
@@ -1314,7 +1412,21 @@ export function buildCandleCacheKey(params: {
       ? normalizeExpiryToIso(params.expiry)
       : '';
   const strikePart = isOpt ? String(params.strike ?? 0) : '';
-  return `${cleanBase}|${symUpper}|${params.instrumentMode}|${normExp}|${strikePart}|${params.timeframe}`;
+  const beforePart =
+    params.before !== undefined && params.before !== ''
+      ? String(params.before)
+      : '';
+  const fromPart = params.fromDate ? params.fromDate.trim() : '';
+  const toPart = params.toDate ? params.toDate.trim() : '';
+  const limitPart =
+    typeof params.limit === 'number' && Number.isFinite(params.limit)
+      ? String(Math.max(1, Math.floor(params.limit)))
+      : '';
+  const rangeSuffix =
+    beforePart || fromPart || toPart || limitPart
+      ? `|${beforePart}|${fromPart}|${toPart}|${limitPart}`
+      : '';
+  return `${cleanBase}|${symUpper}|${params.instrumentMode}|${normExp}|${strikePart}|${params.timeframe}${rangeSuffix}`;
 }
 
 function hydrateCandleCacheFromStorage(): void {
@@ -1344,6 +1456,21 @@ function hydrateCandleCacheFromStorage(): void {
         feedOrigin:
           entry.feedOrigin === 'FREE_PREVIEW' ? 'FREE_PREVIEW' : 'UPSTOX_LIVE',
         fetchedAtMs: entry.fetchedAtMs,
+        hasMore: typeof entry.hasMore === 'boolean' ? entry.hasMore : undefined,
+        oldestTime: entry.oldestTime,
+        newestTime: entry.newestTime,
+        historyCappedBySource:
+          typeof entry.historyCappedBySource === 'boolean'
+            ? entry.historyCappedBySource
+            : undefined,
+        targetLookbackDays:
+          typeof entry.targetLookbackDays === 'number'
+            ? entry.targetLookbackDays
+            : undefined,
+        totalCachedBars:
+          typeof entry.totalCachedBars === 'number'
+            ? entry.totalCachedBars
+            : undefined,
       });
     }
   } catch {
@@ -1405,7 +1532,15 @@ function getCachedCandleEntry(key: string): CachedCandleEntry | null {
 function saveCachedCandles(
   key: string,
   bars: CandleBar[],
-  feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW'
+  feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW',
+  meta?: {
+    hasMore?: boolean;
+    oldestTime?: string | number | null;
+    newestTime?: string | number | null;
+    historyCappedBySource?: boolean;
+    targetLookbackDays?: number;
+    totalCachedBars?: number;
+  }
 ): void {
   if (bars.length === 0) return;
   hydrateCandleCacheFromStorage();
@@ -1414,6 +1549,12 @@ function saveCachedCandles(
     bars,
     feedOrigin,
     fetchedAtMs: Date.now(),
+    hasMore: meta?.hasMore,
+    oldestTime: meta?.oldestTime,
+    newestTime: meta?.newestTime,
+    historyCappedBySource: meta?.historyCappedBySource,
+    targetLookbackDays: meta?.targetLookbackDays,
+    totalCachedBars: meta?.totalCachedBars,
   });
   persistCandleCacheToStorage();
 }
@@ -1454,6 +1595,12 @@ function buildFallbackCandleResult(
         notice ||
         (rateLimited ? 'Rate limited — showing cached/fallback data' : undefined),
       error,
+      hasMore: staleEntry.hasMore,
+      oldestTime: staleEntry.oldestTime,
+      newestTime: staleEntry.newestTime,
+      historyCappedBySource: staleEntry.historyCappedBySource,
+      targetLookbackDays: staleEntry.targetLookbackDays,
+      totalCachedBars: staleEntry.totalCachedBars,
     };
   }
 
@@ -1504,6 +1651,12 @@ export async function fetchCandlesWithCache(
         rateLimited: false,
         retryAfterMs: 0,
         cacheAgeMs: ageMs,
+        hasMore: staleEntry.hasMore,
+        oldestTime: staleEntry.oldestTime,
+        newestTime: staleEntry.newestTime,
+        historyCappedBySource: staleEntry.historyCappedBySource,
+        targetLookbackDays: staleEntry.targetLookbackDays,
+        totalCachedBars: staleEntry.totalCachedBars,
       };
     }
   }
@@ -1542,6 +1695,12 @@ export async function fetchCandlesWithCache(
           rateLimited: false,
           retryAfterMs: 0,
           cacheAgeMs: ageMs,
+          hasMore: refreshedEntry.hasMore,
+          oldestTime: refreshedEntry.oldestTime,
+          newestTime: refreshedEntry.newestTime,
+          historyCappedBySource: refreshedEntry.historyCappedBySource,
+          targetLookbackDays: refreshedEntry.targetLookbackDays,
+          totalCachedBars: refreshedEntry.totalCachedBars,
         };
       }
     }
@@ -1570,13 +1729,27 @@ export async function fetchCandlesWithCache(
         ? ''
         : `&expiry=${encodeURIComponent(normalizedExp)}`;
     const strikeParam = isOpt ? `&strike=${params.strike ?? 0}` : '';
+    const beforeParam =
+      params.before !== undefined && params.before !== ''
+        ? `&before=${encodeURIComponent(String(params.before))}`
+        : '';
+    const fromParam = params.fromDate
+      ? `&from_date=${encodeURIComponent(params.fromDate.trim())}`
+      : '';
+    const toParam = params.toDate
+      ? `&to_date=${encodeURIComponent(params.toDate.trim())}`
+      : '';
+    const limitParam =
+      typeof params.limit === 'number' && Number.isFinite(params.limit)
+        ? `&limit=${Math.max(1, Math.min(10000, Math.floor(params.limit)))}`
+        : '';
     const query = `symbol=${encodeURIComponent(
       symUpper
     )}&interval=${encodeURIComponent(
       params.timeframe
     )}&instrument=${encodeURIComponent(
       params.instrumentMode
-    )}${expiryParam}${strikeParam}`;
+    )}${expiryParam}${strikeParam}${beforeParam}${fromParam}${toParam}${limitParam}`;
 
     const headers = buildBackendHeaders(params.apiToken);
     const candidateUrls = [
@@ -1632,15 +1805,66 @@ export async function fetchCandlesWithCache(
           const feedOrigin: 'UPSTOX_LIVE' | 'FREE_PREVIEW' =
             jsonSource === 'FREE_PREVIEW' ? 'FREE_PREVIEW' : 'UPSTOX_LIVE';
 
+          const hasMore =
+            typeof json.has_more === 'boolean' ? json.has_more : undefined;
+          const oldestTime =
+            typeof json.oldest_time === 'string' ||
+            typeof json.oldest_time === 'number'
+              ? json.oldest_time
+              : json.oldest_time === null
+              ? null
+              : undefined;
+          const newestTime =
+            typeof json.newest_time === 'string' ||
+            typeof json.newest_time === 'number'
+              ? json.newest_time
+              : json.newest_time === null
+              ? null
+              : undefined;
+          const historyCappedBySource =
+            typeof json.history_capped_by_source === 'boolean'
+              ? json.history_capped_by_source
+              : undefined;
+          const targetLookbackDays =
+            typeof json.target_lookback_days === 'number' &&
+            Number.isFinite(json.target_lookback_days)
+              ? json.target_lookback_days
+              : undefined;
+          const totalCachedBars =
+            typeof json.total_cached_bars === 'number' &&
+            Number.isFinite(json.total_cached_bars)
+              ? json.total_cached_bars
+              : undefined;
+
+          const isPaginatedWindow =
+            (params.before !== undefined && params.before !== '') ||
+            Boolean(params.fromDate) ||
+            Boolean(params.toDate);
+
           if (parsed.bars.length > 0) {
             clearBackendRateLimit(cleanBase);
-            saveCachedCandles(cacheKey, parsed.bars, feedOrigin);
+            if (!isPaginatedWindow) {
+              saveCachedCandles(cacheKey, parsed.bars, feedOrigin, {
+                hasMore,
+                oldestTime,
+                newestTime,
+                historyCappedBySource,
+                targetLookbackDays,
+                totalCachedBars,
+              });
+            }
             return {
               bars: parsed.bars,
               source: 'BACKEND',
               feedOrigin,
               rateLimited: false,
               retryAfterMs: 0,
+              hasMore,
+              oldestTime,
+              newestTime,
+              historyCappedBySource,
+              targetLookbackDays,
+              totalCachedBars,
             };
           }
 
@@ -1654,6 +1878,12 @@ export async function fetchCandlesWithCache(
                 rateLimited: false,
                 retryAfterMs: 0,
                 cacheAgeMs: Date.now() - refreshedEntry.fetchedAtMs,
+                hasMore: refreshedEntry.hasMore,
+                oldestTime: refreshedEntry.oldestTime,
+                newestTime: refreshedEntry.newestTime,
+                historyCappedBySource: refreshedEntry.historyCappedBySource,
+                targetLookbackDays: refreshedEntry.targetLookbackDays,
+                totalCachedBars: refreshedEntry.totalCachedBars,
               };
             }
             return {
@@ -1728,6 +1958,12 @@ export async function fetchCandlesWithCache(
         retryAfterMs: 0,
         cacheAgeMs: Date.now() - refreshedEntry.fetchedAtMs,
         error: lastErrorMsg,
+        hasMore: refreshedEntry.hasMore,
+        oldestTime: refreshedEntry.oldestTime,
+        newestTime: refreshedEntry.newestTime,
+        historyCappedBySource: refreshedEntry.historyCappedBySource,
+        targetLookbackDays: refreshedEntry.targetLookbackDays,
+        totalCachedBars: refreshedEntry.totalCachedBars,
       };
     }
 

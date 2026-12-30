@@ -73,6 +73,11 @@ import {
   getFreshCachedCandles,
   getIstMarketBucketSec,
   isDateScaleTimeframe,
+  ChartRangePreset,
+  MAX_IN_MEMORY_CANDLE_BARS,
+  computeFromDateForRangePreset,
+  computeLogicalRangeForPreset,
+  mergeHistoricalCandles,
 } from '../utils/chartEngine';
 import {
   ChartAnnotation,
@@ -106,6 +111,9 @@ interface CandleSeriesState {
   source: 'BACKEND' | 'CACHE' | 'FALLBACK' | 'EMPTY';
   feedOrigin?: 'UPSTOX_LIVE' | 'FREE_PREVIEW';
   bars: CandleBar[];
+  hasMore?: boolean;
+  oldestTime?: string | number | null;
+  historyCappedBySource?: boolean;
 }
 
 interface ChartPaneProps {
@@ -139,6 +147,8 @@ interface ChartPaneProps {
   onAddLeg: (side: TradeSide, type: OptionType, strike: number, ltp: number) => void;
   onExpandSingle?: () => void;
   fitNonce?: number;
+  selectedRange?: ChartRangePreset | null;
+  rangeNonce?: number;
   onActiveBarsChange?: (symbol: string, bars: CandleBar[]) => void;
 }
 
@@ -170,6 +180,8 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   onAddLeg,
   onExpandSingle,
   fitNonce = 0,
+  selectedRange = null,
+  rangeNonce = 0,
   onActiveBarsChange,
 }) => {
   const isDark = theme === 'dark';
@@ -219,6 +231,18 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const lastRenderedLenRef = useRef<number>(0);
   const timeframeRef = useRef<CandleTimeframe>(pane.timeframe);
   timeframeRef.current = pane.timeframe;
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const hasMoreRef = useRef<boolean>(false);
+  const oldestTimeRef = useRef<string | number | null>(null);
+  const loadingMoreRef = useRef<boolean>(false);
+  const lastRequestedBeforeRef = useRef<string>('');
+  const pendingScrollShiftRef = useRef<{
+    addedCount: number;
+    prevFrom: number;
+    prevTo: number;
+  } | null>(null);
+  const loadOlderCandlesRef = useRef<(() => void) | null>(null);
+  const scrollLoadTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!symbolMenuOpen) return;
@@ -463,7 +487,15 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     seriesKey,
     source: 'EMPTY',
     bars: [],
+    hasMore: false,
+    oldestTime: null,
+    historyCappedBySource: false,
   }));
+  const seriesKeyRef = useRef<string>(seriesKey);
+  seriesKeyRef.current = seriesKey;
+  const candleBarsRef = useRef<CandleBar[]>([]);
+  candleBarsRef.current =
+    candleState.seriesKey === seriesKey ? candleState.bars : EMPTY_BARS;
 
   const clearChartSeries = useCallback(() => {
     try {
@@ -576,7 +608,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         setHoveredTimeKey(key || null);
       });
 
-      chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+      chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
         try {
           const w = chart?.priceScale('right').width();
           if (w && Number.isFinite(w) && w > 0) setPriceScaleWidth(w);
@@ -584,6 +616,22 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           // ignore
         }
         setOiLayoutTick((n) => (n + 1) % 1000000);
+        if (
+          range &&
+          range.from < 20 &&
+          hasMoreRef.current &&
+          !loadingMoreRef.current
+        ) {
+          if (scrollLoadTimerRef.current !== null) {
+            window.clearTimeout(scrollLoadTimerRef.current);
+          }
+          scrollLoadTimerRef.current = window.setTimeout(() => {
+            scrollLoadTimerRef.current = null;
+            if (hasMoreRef.current && !loadingMoreRef.current) {
+              loadOlderCandlesRef.current?.();
+            }
+          }, 180);
+        }
       });
 
       const resizeObserver = new ResizeObserver((entries) => {
@@ -617,6 +665,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       setChartError(null);
 
       return () => {
+        if (scrollLoadTimerRef.current !== null) {
+          window.clearTimeout(scrollLoadTimerRef.current);
+          scrollLoadTimerRef.current = null;
+        }
         resizeObserver.disconnect();
         lineMap.clear();
         chart?.remove();
@@ -756,11 +808,26 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
 
       if (result.bars.length > 0) {
         setEmptyCandlesNotice(null);
+        const oldestBarTime =
+          result.oldestTime !== undefined && result.oldestTime !== null
+            ? result.oldestTime
+            : isDateScaleTimeframe(pane.timeframe)
+            ? result.bars[0].timeKey
+            : result.bars[0].timeSec;
+        const nextHasMore =
+          typeof result.hasMore === 'boolean' ? result.hasMore : false;
+        hasMoreRef.current = nextHasMore;
+        oldestTimeRef.current = oldestBarTime;
+        lastRequestedBeforeRef.current = '';
+        pendingScrollShiftRef.current = null;
         setCandleState({
           seriesKey,
           source: result.source,
           feedOrigin: result.feedOrigin,
           bars: result.bars,
+          hasMore: nextHasMore,
+          oldestTime: oldestBarTime,
+          historyCappedBySource: Boolean(result.historyCappedBySource),
         });
 
         if (result.rateLimited) {
@@ -792,10 +859,17 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       backoffAttemptRef.current = 0;
       setRateLimitNotice(null);
       loadedSeriesKeyRef.current = '';
+      hasMoreRef.current = false;
+      oldestTimeRef.current = null;
+      lastRequestedBeforeRef.current = '';
+      pendingScrollShiftRef.current = null;
       setCandleState({
         seriesKey,
         source: 'EMPTY',
         bars: [],
+        hasMore: false,
+        oldestTime: null,
+        historyCappedBySource: false,
       });
 
       if (result.error) {
@@ -876,7 +950,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
             close: nextPrice,
             volume: isOptionMode ? 65 : 650,
           };
-          return { ...prev, bars: [...prev.bars.slice(-599), nextBar] };
+          return {
+            ...prev,
+            bars: [...prev.bars.slice(-(MAX_IN_MEMORY_CANDLE_BARS - 1)), nextBar],
+          };
         }
 
         if (Math.abs(last.close - nextPrice) < 0.005) return prev;
@@ -906,7 +983,10 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           close: nextPrice,
           volume: isOptionMode ? 65 : 650,
         };
-        return { ...prev, bars: [...prev.bars.slice(-599), nextBar] };
+        return {
+          ...prev,
+          bars: [...prev.bars.slice(-(MAX_IN_MEMORY_CANDLE_BARS - 1)), nextBar],
+        };
       }
 
       if (currentBucketSec < last.timeSec) return prev;
@@ -927,6 +1007,125 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
     candleState.seriesKey === seriesKey ? candleState.bars : EMPTY_BARS;
   const candleSource =
     candleState.seriesKey === seriesKey ? candleState.source : 'EMPTY';
+  const historyCapped =
+    candleState.seriesKey === seriesKey && Boolean(candleState.historyCappedBySource);
+
+  const loadOlderCandles = useCallback(
+    async (opts?: { fromDate?: string }) => {
+      if (loadingMoreRef.current) return;
+      const reqSeriesKey = seriesKeyRef.current;
+      const existingBars = candleBarsRef.current;
+      if (existingBars.length === 0) return;
+      const expiryVal = isOptionMode
+        ? activeExpiry.id
+        : pane.instrumentMode === 'FUT'
+        ? activeExpiry.id
+        : undefined;
+      const beforeCursor = opts?.fromDate
+        ? undefined
+        : oldestTimeRef.current !== null && oldestTimeRef.current !== undefined
+        ? oldestTimeRef.current
+        : isDateScaleTimeframe(pane.timeframe)
+        ? existingBars[0].timeKey
+        : existingBars[0].timeSec;
+      const cursorKey = opts?.fromDate
+        ? `from:${opts.fromDate}`
+        : `before:${String(beforeCursor ?? '')}`;
+      if (!opts?.fromDate && !beforeCursor) return;
+      if (lastRequestedBeforeRef.current === cursorKey) return;
+      lastRequestedBeforeRef.current = cursorKey;
+      loadingMoreRef.current = true;
+      setIsLoadingMore(true);
+
+      const prevRange = chartRef.current?.timeScale().getVisibleLogicalRange() ?? null;
+      try {
+        const result = await fetchCandlesWithCache({
+          restUrl: feedConfig.restUrl,
+          apiToken: feedConfig.apiToken,
+          symbol: pane.symbol,
+          timeframe: pane.timeframe,
+          instrumentMode: pane.instrumentMode,
+          expiry: expiryVal,
+          strike: resolvedStrike,
+          fallbackPrice: livePriceRef.current,
+          before: beforeCursor,
+          fromDate: opts?.fromDate,
+          limit: opts?.fromDate ? 5000 : 1000,
+        });
+        if (seriesKeyRef.current !== reqSeriesKey) return;
+        const nextHasMore =
+          typeof result.hasMore === 'boolean' ? result.hasMore : false;
+        if (result.bars.length === 0) {
+          hasMoreRef.current = false;
+          setCandleState((prev) =>
+            prev.seriesKey === reqSeriesKey
+              ? {
+                  ...prev,
+                  hasMore: false,
+                  historyCappedBySource:
+                    prev.historyCappedBySource ||
+                    Boolean(result.historyCappedBySource),
+                }
+              : prev
+          );
+          return;
+        }
+
+        const merged = mergeHistoricalCandles(
+          result.bars,
+          existingBars,
+          pane.timeframe
+        );
+        const addedCount = Math.max(0, merged.length - existingBars.length);
+        const nextOldest =
+          result.oldestTime !== undefined && result.oldestTime !== null
+            ? result.oldestTime
+            : isDateScaleTimeframe(pane.timeframe)
+            ? merged[0].timeKey
+            : merged[0].timeSec;
+
+        if (!opts?.fromDate && addedCount > 0 && prevRange) {
+          pendingScrollShiftRef.current = {
+            addedCount,
+            prevFrom: prevRange.from,
+            prevTo: prevRange.to,
+          };
+        }
+        hasMoreRef.current = addedCount > 0 ? nextHasMore : false;
+        oldestTimeRef.current = nextOldest;
+        setCandleState((prev) => {
+          if (prev.seriesKey !== reqSeriesKey) return prev;
+          return {
+            ...prev,
+            bars: merged,
+            hasMore: addedCount > 0 ? nextHasMore : false,
+            oldestTime: nextOldest,
+            historyCappedBySource:
+              prev.historyCappedBySource || Boolean(result.historyCappedBySource),
+          };
+        });
+      } finally {
+        loadingMoreRef.current = false;
+        if (seriesKeyRef.current === reqSeriesKey) {
+          setIsLoadingMore(false);
+        }
+      }
+    },
+    [
+      feedConfig.restUrl,
+      feedConfig.apiToken,
+      pane.symbol,
+      pane.timeframe,
+      pane.instrumentMode,
+      activeExpiry.id,
+      isOptionMode,
+      resolvedStrike,
+    ]
+  );
+
+  loadOlderCandlesRef.current = () => {
+    void loadOlderCandles();
+  };
 
   useEffect(() => {
     if (!isActive || !onActiveBarsChange) return;
@@ -1194,6 +1393,17 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       if (loadedSeriesKeyRef.current !== seriesKey) {
         chart.priceScale('right').applyOptions({ autoScale: true });
         chart.timeScale().fitContent();
+      } else if (pendingScrollShiftRef.current) {
+        const { addedCount, prevFrom, prevTo } = pendingScrollShiftRef.current;
+        pendingScrollShiftRef.current = null;
+        try {
+          chart.timeScale().setVisibleLogicalRange({
+            from: prevFrom + addedCount,
+            to: prevTo + addedCount,
+          });
+        } catch {
+          // ignore transient range restoration error
+        }
       }
 
       loadedSeriesKeyRef.current = seriesKey;
@@ -1216,7 +1426,9 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       const isFullReload =
         loadedSeriesKeyRef.current !== seriesKey ||
         lastRenderedLenRef.current === 0 ||
-        candles.length < lastRenderedLenRef.current;
+        candles.length < lastRenderedLenRef.current ||
+        pendingScrollShiftRef.current !== null ||
+        candles.length - lastRenderedLenRef.current > 2;
 
       if (isFullReload) {
         pushFullDataset();
@@ -1303,6 +1515,37 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
       handleFitContent();
     }
   }, [fitNonce, isActive, handleFitContent]);
+
+  const lastRangeNonceRef = useRef(rangeNonce);
+  useEffect(() => {
+    if (rangeNonce === lastRangeNonceRef.current) return;
+    lastRangeNonceRef.current = rangeNonce;
+    if (!isActive || !selectedRange) return;
+    const bars = candleBarsRef.current;
+    if (bars.length > 0) {
+      const targetRange = computeLogicalRangeForPreset(bars, selectedRange);
+      if (targetRange) {
+        try {
+          chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+          chartRef.current?.timeScale().setVisibleLogicalRange(targetRange);
+          setOiLayoutTick((n) => (n + 1) % 1000000);
+        } catch {
+          // ignore
+        }
+      }
+      if (hasMoreRef.current && !loadingMoreRef.current) {
+        const fromDate = computeFromDateForRangePreset(selectedRange);
+        if (fromDate) {
+          const oldestKey = bars[0].timeKey;
+          if (!isDateScaleTimeframe(pane.timeframe) || oldestKey > fromDate) {
+            void loadOlderCandles({ fromDate });
+          }
+        } else if (selectedRange === 'ALL') {
+          void loadOlderCandles();
+        }
+      }
+    }
+  }, [rangeNonce, selectedRange, isActive, pane.timeframe, loadOlderCandles]);
 
   // Compute Call/Put OI Profile bars aligned to right price scale
   const oiProfileData = useMemo(() => {
@@ -2373,6 +2616,34 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
           hideDrawings={hideDrawings}
           theme={theme}
         />
+
+        {(isLoadingMore || historyCapped) && (
+          <div className="pointer-events-none absolute bottom-8 left-2 z-[6] flex items-center gap-1.5">
+            {isLoadingMore && (
+              <span
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-xs ${
+                  isDark
+                    ? 'border-slate-700/80 bg-[#0d1117]/85 text-slate-300'
+                    : 'border-slate-300 bg-white/90 text-slate-700'
+                }`}
+              >
+                Loading history…
+              </span>
+            )}
+            {!isLoadingMore && historyCapped && (
+              <span
+                title="Upstream data source limits how far back intraday candles go for this symbol/timeframe."
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-xs ${
+                  isDark
+                    ? 'border-amber-500/30 bg-[#1a1610]/85 text-amber-300'
+                    : 'border-amber-300 bg-amber-50/90 text-amber-800'
+                }`}
+              >
+                Source cap
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
